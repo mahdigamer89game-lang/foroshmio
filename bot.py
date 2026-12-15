@@ -2,11 +2,13 @@ import asyncio, os
 from aiohttp import web
 from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
+from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError, PhoneNumberInvalidError
 
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
-SESSION = os.environ["SESSION_STRING"]
-BOT_TOKEN = os.environ["BOT_TOKEN"]
+SESSION = os.environ["SESSION_STRING"]   # اکانت خودت (سلف)
+BOT_TOKEN = os.environ["BOT_TOKEN"]      # از BotFather
+
 user = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
 bot = TelegramClient(StringSession(), API_ID, API_HASH)
 owner_id = None
@@ -33,6 +35,8 @@ JOBS = {
 }
 running = {}             # کارهای روشن
 lock = asyncio.Lock()    # تا کارخونه و ماینر قاطی نشوند
+
+login_state = {}         # هر کاربر: {phase, client, phone, hash}
 
 
 def clean(text):
@@ -118,6 +122,68 @@ async def receive_gap_id(event):
     gap_id = chat_id
     waiting_gap_id = False
     await event.respond("✅ آیدی تنظیم شد")
+
+
+@bot.on(events.NewMessage(pattern=r"^/login$"))
+async def login_start(event):
+    uid = event.sender_id
+    if uid in login_state:
+        old = login_state.pop(uid)
+        try:
+            await old["client"].disconnect()
+        except Exception:
+            pass
+    client = TelegramClient(StringSession(), API_ID, API_HASH)
+    await client.connect()
+    login_state[uid] = {"phase": "phone", "client": client}
+    await event.respond("شماره را با کد کشور بفرست (مثلاً +98912xxxxxxx):")
+
+
+@bot.on(events.NewMessage)
+async def login_flow(event):
+    uid = event.sender_id
+    if uid not in login_state or event.raw_text.startswith("/"):
+        return
+    st = login_state[uid]
+    client = st["client"]
+
+    if st["phase"] == "phone":
+        phone = event.raw_text.strip()
+        try:
+            sent = await client.send_code_request(phone)
+        except PhoneNumberInvalidError:
+            return await event.respond("شماره نامعتبره. دوباره با کد کشور بفرست:")
+        except Exception as e:
+            login_state.pop(uid, None)
+            return await event.respond(f"خطا: {e}")
+        st["phone"] = phone
+        st["hash"] = sent.phone_code_hash
+        st["phase"] = "code"
+        return await event.respond("کدی که توی تلگرام برات اومد را بفرست:")
+
+    if st["phase"] == "code":
+        code = event.raw_text.strip()
+        try:
+            await client.sign_in(st["phone"], code, phone_code_hash=st["hash"])
+        except SessionPasswordNeededError:
+            login_state.pop(uid, None)
+            await client.disconnect()
+            return await event.respond("این اکانت رمز دومرحله‌ای (2FA) داره؛ فعلاً پشتیبانی نمی‌شه.")
+        except PhoneCodeInvalidError:
+            return await event.respond("کد اشتباهه. دوباره بفرست:")
+        except Exception as e:
+            login_state.pop(uid, None)
+            await client.disconnect()
+            return await event.respond(f"خطا: {e}")
+
+        session_str = client.session.save()
+        await client.disconnect()
+        login_state.pop(uid, None)
+        await event.respond(
+            "✅ وارد شدی. این session همین اکانته (فعلاً فقط تستیه و جایی ذخیره نمی‌شه):\n"
+            f"`{session_str}`"
+        )
+
 
 async def web_server():   # برای Web Service رندر
     app = web.Application()
