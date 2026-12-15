@@ -25,7 +25,7 @@ from telegram.ext import (
 )
 
 # ============================ تنظیمات ============================
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+BOT_TOKEN = "8985946672:AAF0hT_J1ZfeojFCHT1tU02tZsP4zrDVd8k"
 ADMIN_ID = 1713081033
 DB_PATH = os.environ.get("DB_PATH", "bot.db")
 
