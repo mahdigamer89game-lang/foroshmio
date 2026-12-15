@@ -6,7 +6,7 @@ from telethon.sessions import StringSession
 API_ID = int(os.environ["39681090"])
 API_HASH = os.environ["d6ba5b98765738ec07a49977e3b7f2a0"]
 SESSION = os.environ["1BJWap1wBuzbBVassDtdNunNm-OuJotFKwN8gtmyolrR7PlPCvI34nTdT13dd4q9G4k6wUWfM4Fe6IS47drKMNWu_tk0iA13n40kmiZAgze_SWYTIk7FIdVeksA2YvH-m0cSYMhpUMEPN0QctgUrZtxtpR5N5qGgg8IvrEZEizMHOfm9b3-vUJ0yojIJ-VPvFywa_fOwgj_BgYp8rCes7Xz1-7R-lbPmFKgqeAPJsDIJrOaY7uxKtLw_YeDh0Lzxyh7dzWoigMX4oRBpsJRDIIEpKILurquyBlkYtPiDUFqXL5au8-ggD6Nw0hA6H5uV32GgDcRGmdUg7Q9OXWOgJvMztJ2qioNc="]   # اکانت خودت (سلف)
-BOT_TOKEN = os.environ["8850101725:AAEIo9PVsoIIYIwhKsIabjOEl8O_CqqPCCs"]      # از BotFather
+BOT_TOKEN = os.environ["8850101725:AAGr0nKR8JUipqJqrrgGgUAsZfajcfas30s"]      # از BotFather
 
 user = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
 bot = TelegramClient(StringSession(), API_ID, API_HASH)
