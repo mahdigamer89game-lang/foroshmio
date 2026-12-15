@@ -25,7 +25,7 @@ from telegram.ext import (
 )
 
 # ============================ تنظیمات ============================
-BOT_TOKEN = "8985946672:AAF0hT_J1ZfeojFCHT1tU02tZsP4zrDVd8k"
+BOT_TOKEN ="8985946672:AAF0hT_J1ZfeojFCHT1tU02tZsP4zrDVd8k"
 ADMIN_ID = 1713081033
 DB_PATH = os.environ.get("DB_PATH", "bot.db")
 
@@ -303,8 +303,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # ---------------- خرید: دریافت شماره کارت ----------------
     if kind == "buy_card":
         card = norm(text).replace(" ", "").replace("-", "")
-        if not (card.isdigit() and len(card) == 16):
-            await msg.reply_text("شماره کارت باید ۱۶ رقم باشد. دوباره وارد کنید:")
+        if not (card.isdigit() and len(card) == 12):
+            await msg.reply_text("شماره کارت میوی باید ۱۲ رقم باشد. دوباره وارد کنید:")
             return
         buy = context.user_data.get("buy")
         if not buy:
