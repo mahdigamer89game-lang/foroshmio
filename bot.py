@@ -25,7 +25,6 @@ JOBS = {
         ["تبدیل توکن", "USDT", "100%", "✅"],
     ]),
 }
-}
 FIELD = {"karkhone": "karkhone_on", "miner": "miner_on"}
 
 bot = TelegramClient(StringSession(), API_ID, API_HASH)
