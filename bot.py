@@ -16,12 +16,14 @@ fernet = Fernet(os.environ["ENCRYPTION_KEY"].encode())
 
 INTERVAL = 15 * 60
 CANCEL_CHARS = ("❌", "✖", "✗", "×")
+STAR_POS = -1   # موقعیت ستاره توی ردیف محصول: -1 = آخرین دکمه، 0 = اولین
 
-# "?" اول یعنی اختیاری؛ "|" یعنی یکی از این دکمه‌ها؛ "CONFIRM" یعنی دکمه‌ی ✅ کنار ❌
+# "?" اول یعنی اختیاری؛ "|" یعنی یکی از این دکمه‌ها؛
+# "CONFIRM" یعنی ✅ کنار ❌؛ "STAR" یعنی دکمه‌ی ستاره (ایموجی پرمیوم، بی‌متن)
 JOBS = {
     "karkhone": ("کارخونه میویی", [
-        ["انبار", "⭐|🌟", "100%", "فروش محصول"],
-        ["تولید", "تولیدی تکنولوژی پیشرفته", "?⭐|🌟", "?100%", "شروع تولید"],
+        ["انبار", "STAR", "100%", "فروش محصول"],
+        ["تولید", "تولیدی تکنولوژی پیشرفته", "?STAR", "?100%", "شروع تولید"],
     ]),
     "miner": ("ماینر میویی", [
         ["بازار ارز", "USDT", "100%", "CONFIRM"],
@@ -121,14 +123,24 @@ async def click_button(client, chat, sent_id, label):
                       key=lambda m: m.id, reverse=True)
         for m in msgs:
             seen = [[repr(b.text) for b in row] for row in m.buttons]
+
             if key == "CONFIRM":
-                # تأیید = دکمه‌ی اول ردیفی که دو دکمه داره و دومیش
-                # خالی (ایموجی پرمیوم) یا ❌ است
+                # تأیید = دکمه‌ی اول ردیفی که دو دکمه داره و دومیش خالی یا ❌ است
                 for row in m.buttons:
                     if len(row) == 2 and (not visible(row[1].text) or any(c in row[1].text for c in CANCEL_CHARS)):
                         await row[0].click()
                         return
                 continue
+
+            if key == "STAR":
+                # ستاره = ردیفی با چند دکمه‌ی بی‌متن (ایموجی پرمیوم)؛
+                # دکمه‌ی تک قرمز (بستن) حذف می‌شه چون ردیفش یک دکمه‌ست
+                for row in m.buttons:
+                    if len(row) >= 2 and all(not visible(b.text) for b in row):
+                        await row[STAR_POS].click()
+                        return
+                continue
+
             for exact in (True, False):
                 for row in m.buttons:
                     for btn in row:
