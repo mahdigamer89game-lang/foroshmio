@@ -1,4 +1,4 @@
-import asyncio, os, re, ast, operator
+import asyncio, os, re, ast, operator, time
 from datetime import datetime, timedelta, timezone
 import asyncpg
 from aiohttp import web
@@ -9,6 +9,7 @@ from telethon.errors import (
     SessionPasswordNeededError, PhoneCodeInvalidError, PhoneNumberInvalidError
 )
 from telethon.tl.functions.account import UpdateProfileRequest
+from telethon.tl.functions.updates import GetStateRequest
 
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
@@ -53,11 +54,12 @@ FEATURES = {
     "roulette": ("roulette_on", "roulette_gap"),
     "riazi": ("riazi_on", None),
     "saat": ("saat_on", None),
+    "ping": ("ping_on", None),
 }
 LABELS = {
     "karkhone": "کارخونه", "miner": "ماینر", "miow": "میو",
     "mahi": "ماهی", "pishi": "پیشی", "roulette": "رولت",
-    "riazi": "ریاضی", "saat": "ساعت پروفایل",
+    "riazi": "ریاضی", "saat": "ساعت پروفایل", "ping": "پینگ",
 }
 SET_NAMES = {
     "کارخونه": "karkhone", "ماینر": "miner", "میو": "miow",
@@ -72,6 +74,7 @@ DESC = {
     "roulette": "🎰 رولت میو: هر ۱۵ دقیقه «رولت میویی» رو می‌فرسته، «بازی جهانی» رو می‌زنه، صبر می‌کنه تا 🔄 کنار اسم خودش بیاد و بعد روی یکی از گزینه‌های دیگه کلیک می‌کنه.",
     "riazi": "🧮 ریاضی: هر عبارت ریاضی که خودت توی تلگرام می‌فرستی (مثل 2*2 یا (3+4)*5) همون‌جا ادیت می‌شه و جوابش کنارش نوشته می‌شه. فقط پیام‌های خودت قابل ادیت هستن.",
     "saat": "⏰ ساعت پروفایل: هر دقیقه ساعت تهران رو کنار اسم پروفایلت می‌ذاره (مثلاً 12:56). وقتی خاموشش کنی، اسم قبلی برمی‌گرده.",
+    "ping": "🏓 پینگ: هر وقت خودت «پینگ» رو توی هر چتی بفرستی، همون پیام ادیت می‌شه و میشه «پینگ شما: ... ms».",
 }
 
 bot = TelegramClient(StringSession(), API_ID, API_HASH)
@@ -91,6 +94,7 @@ def main_menu():
         [Button.inline("🐟 ماهی", b"mahi"), Button.inline("🐈 پیشی", b"pishi")],
         [Button.inline("🎰 رولت میو", b"roulette")],
         [Button.inline("🧮 ریاضی", b"riazi"), Button.inline("⏰ ساعت پروفایل", b"saat")],
+        [Button.inline("🏓 پینگ", b"ping")],
     ]
 
 
@@ -113,7 +117,8 @@ async def init_db():
                 "pishi_on BOOLEAN NOT NULL DEFAULT FALSE", "pishi_gap BIGINT",
                 "roulette_on BOOLEAN NOT NULL DEFAULT FALSE", "roulette_gap BIGINT",
                 "riazi_on BOOLEAN NOT NULL DEFAULT FALSE",
-                "saat_on BOOLEAN NOT NULL DEFAULT FALSE", "saat_base TEXT"):
+                "saat_on BOOLEAN NOT NULL DEFAULT FALSE", "saat_base TEXT",
+                "ping_on BOOLEAN NOT NULL DEFAULT FALSE"):
         await db.execute(f"ALTER TABLE accounts ADD COLUMN IF NOT EXISTS {col}")
     await db.execute("""
         CREATE TABLE IF NOT EXISTS tabchi_texts (
@@ -237,6 +242,13 @@ def safe_math(text):
     return _fmt(val)
 
 
+# ---------- پینگ ----------
+async def measure_ping(client):
+    t0 = time.perf_counter()
+    await client(GetStateRequest())
+    return int((time.perf_counter() - t0) * 1000)
+
+
 # ---------- کلاینت سلف هر کاربر ----------
 def attach_handlers(uid, client):
     async def on_tabchi_command(event):
@@ -266,6 +278,18 @@ def attach_handlers(uid, client):
         except Exception:
             pass
 
+    async def on_ping(event):
+        if event.raw_text.strip() != "پینگ":
+            return
+        acc = await get_account(uid)
+        if not acc or not acc["ping_on"]:
+            return
+        try:
+            ms = await measure_ping(client)
+            await event.edit(f"پینگ شما: {ms} ms")
+        except Exception:
+            pass
+
     client.add_event_handler(
         on_tabchi_command,
         events.NewMessage(outgoing=True, pattern=r"^تبچ[یي] متن (\d+) (\d+)$"),
@@ -274,6 +298,7 @@ def attach_handlers(uid, client):
         on_set_gap,
         events.NewMessage(outgoing=True, pattern=r"^تنظیم (کارخونه|ماینر|میو|ماهی|پیشی|رولت)$"),
     )
+    client.add_event_handler(on_ping, events.NewMessage(outgoing=True, pattern=r"^پینگ$"))
     client.add_event_handler(on_outgoing_message, events.NewMessage(outgoing=True))
 
 
@@ -543,8 +568,8 @@ def start_named(uid, name):
         spawn((uid, "roulette"), roulette_loop(uid))
     elif name == "saat":
         spawn((uid, "saat"), saat_loop(uid))
-    elif name == "riazi":
-        return  # ریاضی تسک جدا نداره؛ هندلر خودش روشن/خاموش رو چک می‌کنه
+    elif name in ("riazi", "ping"):
+        return  # این‌ها تسک جدا ندارن؛ هندلر خودشون روشن/خاموش رو چک می‌کنه
     else:
         spawn((uid, name), job_loop(uid, name))
 
