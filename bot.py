@@ -1,57 +1,113 @@
 import asyncio, os
+import asyncpg
 from aiohttp import web
+from cryptography.fernet import Fernet
 from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
-from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError, PhoneNumberInvalidError
+from telethon.errors import (
+    SessionPasswordNeededError, PhoneCodeInvalidError, PhoneNumberInvalidError
+)
 
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
-SESSION = os.environ["SESSION_STRING"]   # اکانت خودت (سلف)
-BOT_TOKEN = os.environ["BOT_TOKEN"]      # از BotFather
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+DATABASE_URL = os.environ["DATABASE_URL"]
+fernet = Fernet(os.environ["ENCRYPTION_KEY"].encode())
 
-user = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
+INTERVAL = 15 * 60
+JOBS = {
+    "karkhone": ("کارخونه میویی", [
+        ["انبار", "⭐|🌟", "100%", "فروش محصول"],
+        ["تولید", "تولیدی تکنولوژی پیشرفته", "?⭐|🌟", "?100%", "شروع تولید"],
+    ]),
+    "miner": ("ماینر میویی", [
+        ["بازار ارز", "USDT", "100%"],
+        ["تبدیل توکن", "USDT", "100%", "✅"],
+    ]),
+}
+FIELD = {"karkhone": "karkhone_on", "miner": "miner_on"}
+
 bot = TelegramClient(StringSession(), API_ID, API_HASH)
-owner_id = None
-gap_id = int(os.environ["GAP_ID"]) if os.environ.get("GAP_ID") else None
-waiting_gap_id = False
+db = None
+clients = {}         # uid -> کلاینت سلف فعال
+login_state = {}     # uid -> وضعیت ورود
+waiting_gap = set()  # کاربرهایی که باید آیدی گپ بفرستن
+running = {}         # (uid, job) -> task
+locks = {}           # قفل جدا برای هر کاربر
 
 MENU = [
+    [Button.inline("🔑 فعال‌سازی سلف", b"activate")],
     [Button.inline("💬 گپ", b"gap")],
     [Button.inline("🏭 کارخونه", b"karkhone")],
     [Button.inline("⛏️ ماینر", b"miner")],
 ]
-INTERVAL = 3600          # هر ۱ ساعت
-STAR = ("⭐", "🌟")
-
-JOBS = {
-    "karkhone": ("کارخونه میویی", [
-        ["انبار", STAR, "فروش محصول"],
-        ["تولید", "تولیدی تکنولوژی پیشرفته", STAR, "100%", "شروع تولید"],
-    ]),
-    "miner": ("ماینر میویی", [
-        ["تبدیل توکن", "USDT", "100%", "✅"],
-        ["بازار ارز", "USDT", "100%", "✅"],
-    ]),
-}
-running = {}             # کارهای روشن
-lock = asyncio.Lock()    # تا کارخونه و ماینر قاطی نشوند
-
-login_state = {}         # هر کاربر: {phase, client, phone, hash}
 
 
+# ---------- دیتابیس ----------
+async def init_db():
+    global db
+    db = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=5)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS accounts (
+            tg_id BIGINT PRIMARY KEY,
+            session_enc TEXT NOT NULL,
+            gap_id BIGINT,
+            karkhone_on BOOLEAN NOT NULL DEFAULT FALSE,
+            miner_on BOOLEAN NOT NULL DEFAULT FALSE
+        )
+    """)
+
+
+async def get_account(uid):
+    return await db.fetchrow("SELECT * FROM accounts WHERE tg_id=$1", uid)
+
+
+async def save_session(uid, session_str):
+    enc = fernet.encrypt(session_str.encode()).decode()
+    await db.execute("""
+        INSERT INTO accounts (tg_id, session_enc) VALUES ($1, $2)
+        ON CONFLICT (tg_id) DO UPDATE SET session_enc = EXCLUDED.session_enc
+    """, uid, enc)
+
+
+async def update_field(uid, field, value):
+    # field فقط از لیست داخلی کد می‌آید، نه از کاربر
+    await db.execute(f"UPDATE accounts SET {field}=$2 WHERE tg_id=$1", uid, value)
+
+
+def decrypt(s):
+    return fernet.decrypt(s.encode()).decode()
+
+
+# ---------- کلاینت سلف هر کاربر ----------
+async def start_user_client(uid, session_str):
+    old = clients.pop(uid, None)
+    if old:
+        await old.disconnect()
+    client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+    await client.connect()
+    if not await client.is_user_authorized():
+        await client.disconnect()
+        return None
+    await client.get_dialogs()
+    clients[uid] = client
+    return client
+
+
+# ---------- کلیک دکمه‌ها ----------
 def clean(text):
     for a, b in (("ي", "ی"), ("ك", "ک"), ("\u200c", ""), ("\ufe0f", ""), ("٪", "%"), (" ", "")):
         text = text.replace(a, b)
     return text.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")).lower()
 
 
-async def click_button(chat, sent_id, label):
-    wanted = [clean(x) for x in (label if isinstance(label, tuple) else (label,))]
-    for _ in range(15):                      # حدود ۳۰ ثانیه صبر
+async def click_button(client, chat, sent_id, label):
+    optional = label.startswith("?")
+    names = [clean(x) for x in label.lstrip("?").split("|")]
+    for _ in range(15):
         await asyncio.sleep(2)
-        msgs = await user.get_messages(chat, limit=30)
+        msgs = await client.get_messages(chat, limit=30)
         msgs = [m for m in msgs if m.id > sent_id and m.buttons]
-        # فقط پنلی که جواب پیام خودمان است (نه پنل بقیه)
         msgs = [m for m in msgs if m.reply_to_msg_id in (sent_id, None)]
         msgs.sort(key=lambda m: m.reply_to_msg_id != sent_id)
         for exact in (True, False):
@@ -59,76 +115,65 @@ async def click_button(chat, sent_id, label):
                 for row in m.buttons:
                     for btn in row:
                         t = clean(btn.text)
-                        if any(t == w if exact else w in t for w in wanted):
+                        if any((t == w) if exact else (w in t) for w in names):
                             await btn.click()
                             return
+    if optional:
+        return
     raise RuntimeError(f"دکمه «{label}» پیدا نشد")
 
 
-async def job_loop(name):
+# ---------- جاب‌ها ----------
+async def job_loop(uid, name):
     command, stages = JOBS[name]
     while True:
-        async with lock:
+        client = clients.get(uid)
+        acc = await get_account(uid)
+        if client is None or not acc or not acc["gap_id"]:
+            await asyncio.sleep(INTERVAL)
+            continue
+        gap = acc["gap_id"]
+        async with locks.setdefault(uid, asyncio.Lock()):
             for number, stage in enumerate(stages, 1):
                 try:
-                    sent = await user.send_message(gap_id, command)
+                    sent = await client.send_message(gap, command)
                     for label in stage:
-                        await click_button(gap_id, sent.id, label)
+                        await click_button(client, gap, sent.id, label)
                 except Exception as e:
-                    await bot.send_message(owner_id, f"خطا در {command}، مرحله {number}: {e}")
+                    await bot.send_message(uid, f"خطا در {command}، مرحله {number}: {e}")
                 await asyncio.sleep(3)
         await asyncio.sleep(INTERVAL)
 
-@bot.on(events.NewMessage(pattern=r"^/start$"))
-async def start(event):
-    if event.sender_id != owner_id:   # فقط خودت
-        return
-    await event.respond("یه گزینه انتخاب کن:", buttons=MENU)
 
-@bot.on(events.CallbackQuery)
-async def click(event):
-    if event.sender_id != owner_id:
-        return await event.answer("دسترسی نداری")
-    await event.answer()
-    global waiting_gap_id
-    waiting_gap_id = False
-    if event.data == b"gap":
-        if gap_id is None:
-            waiting_gap_id = True
-            return await event.respond("آیدی عددی گپ را وارد کنید:")
-        return await event.respond(f"گپ تنظیم‌شده: {gap_id}")
-    name = event.data.decode()
-    if name not in JOBS:
-        return
-    if gap_id is None:
-        return await event.respond("اول از دکمه «گپ» آیدی را تنظیم کن")
-    if name in running:
-        running.pop(name).cancel()
-        return await event.respond(f"⏹ {JOBS[name][0]} خاموش شد")
-    running[name] = asyncio.create_task(job_loop(name))
-    await event.respond(f"▶️ {JOBS[name][0]} روشن شد (هر ۱ ساعت). برای خاموش کردن دوباره بزن")
-
-@bot.on(events.NewMessage)
-async def receive_gap_id(event):
-    global gap_id, waiting_gap_id
-    if event.sender_id != owner_id or not waiting_gap_id or event.raw_text.startswith("/"):
-        return
-    try:
-        chat_id = int(event.raw_text.strip())
-        await user.get_dialogs()          # تا سلف گپ‌ها را بشناسد
-        await user.get_input_entity(chat_id)
-    except ValueError:
-        return await event.respond("آیدی درست نیست یا اکانتت عضو این گپ نیست. دوباره بفرست:")
-    gap_id = chat_id
-    waiting_gap_id = False
-    await event.respond("✅ آیدی تنظیم شد")
+def start_job(uid, name):
+    if (uid, name) not in running:
+        running[(uid, name)] = asyncio.create_task(job_loop(uid, name))
 
 
-@bot.on(events.NewMessage(pattern=r"^/login$"))
-async def login_start(event):
-    uid = event.sender_id
-    if uid in login_state:
-        old = login_state.pop(uid)
+def stop_job(uid, name):
+    t = running.pop((uid, name), None)
+    if t:
+        t.cancel()
+
+
+async def restore():
+    # بعد از ری‌استارت، سلف‌ها و جاب‌های روشن رو دوباره بالا میاره
+    for row in await db.fetch("SELECT * FROM accounts"):
+        uid = row["tg_id"]
+        try:
+            client = await start_user_client(uid, decrypt(row["session_enc"]))
+        except Exception:
+            continue
+        if client:
+            for name, field in FIELD.items():
+                if row[field]:
+                    start_job(uid, name)
+
+
+# ---------- فعال‌سازی سلف ----------
+async def begin_login(uid, reply):
+    old = login_state.pop(uid, None)
+    if old:
         try:
             await old["client"].disconnect()
         except Exception:
@@ -136,14 +181,11 @@ async def login_start(event):
     client = TelegramClient(StringSession(), API_ID, API_HASH)
     await client.connect()
     login_state[uid] = {"phase": "phone", "client": client}
-    await event.respond("شماره را با کد کشور بفرست (مثلاً +98912xxxxxxx):")
+    await reply("شمارتو وارد کن (با کد کشور، مثلاً +98912xxxxxxx):")
 
 
-@bot.on(events.NewMessage)
-async def login_flow(event):
+async def handle_login(event):
     uid = event.sender_id
-    if uid not in login_state or event.raw_text.startswith("/"):
-        return
     st = login_state[uid]
     client = st["client"]
 
@@ -155,52 +197,110 @@ async def login_flow(event):
             return await event.respond("شماره نامعتبره. دوباره با کد کشور بفرست:")
         except Exception as e:
             login_state.pop(uid, None)
-            return await event.respond(f"خطا: {e}")
-        st["phone"] = phone
-        st["hash"] = sent.phone_code_hash
-        st["phase"] = "code"
-        return await event.respond("کدی که توی تلگرام برات اومد را بفرست:")
-
-    if st["phase"] == "code":
-        code = event.raw_text.strip()
-        try:
-            await client.sign_in(st["phone"], code, phone_code_hash=st["hash"])
-        except SessionPasswordNeededError:
-            login_state.pop(uid, None)
-            await client.disconnect()
-            return await event.respond("این اکانت رمز دومرحله‌ای (2FA) داره؛ فعلاً پشتیبانی نمی‌شه.")
-        except PhoneCodeInvalidError:
-            return await event.respond("کد اشتباهه. دوباره بفرست:")
-        except Exception as e:
-            login_state.pop(uid, None)
             await client.disconnect()
             return await event.respond(f"خطا: {e}")
+        st.update(phone=phone, hash=sent.phone_code_hash, phase="code")
+        return await event.respond("کد ورود رو با فاصله بین اعداد بفرست (مثال: 5 4 3 2 1):")
 
-        session_str = client.session.save()
-        await client.disconnect()
+    code = "".join(ch for ch in event.raw_text if ch.isdigit())
+    if not code:
+        return await event.respond("فقط عدد بفرست، مثال: 5 4 3 2 1")
+    try:
+        await client.sign_in(st["phone"], code, phone_code_hash=st["hash"])
+    except SessionPasswordNeededError:
         login_state.pop(uid, None)
-        await event.respond(
-            "✅ وارد شدی. این session همین اکانته (فعلاً فقط تستیه و جایی ذخیره نمی‌شه):\n"
-            f"`{session_str}`"
-        )
+        await client.disconnect()
+        return await event.respond("این اکانت رمز دومرحله‌ای داره؛ فعلاً پشتیبانی نمی‌شه.")
+    except PhoneCodeInvalidError:
+        return await event.respond("کد اشتباهه. دوباره با فاصله بفرست:")
+    except Exception as e:
+        login_state.pop(uid, None)
+        await client.disconnect()
+        return await event.respond(f"خطا: {e}")
+
+    session_str = client.session.save()
+    await client.disconnect()
+    login_state.pop(uid, None)
+    await save_session(uid, session_str)
+    await start_user_client(uid, session_str)
+    await event.respond("✅ سلف فعال شد. حالا آیدی گپت رو تنظیم کن (دکمه 💬 گپ).")
 
 
-async def web_server():   # برای Web Service رندر
+# ---------- هندلرها ----------
+@bot.on(events.NewMessage(pattern=r"^/start$"))
+async def start(event):
+    await event.respond("یه گزینه انتخاب کن:", buttons=MENU)
+
+
+@bot.on(events.CallbackQuery)
+async def on_button(event):
+    uid = event.sender_id
+    name = event.data.decode()
+    await event.answer()
+
+    if name == "activate":
+        return await begin_login(uid, event.respond)
+
+    if uid not in clients:
+        return await event.respond("اول «🔑 فعال‌سازی سلف» رو بزن")
+
+    if name == "gap":
+        waiting_gap.add(uid)
+        return await event.respond("آیدی عددی گپ را وارد کن:")
+
+    if name in JOBS:
+        acc = await get_account(uid)
+        if not acc["gap_id"]:
+            return await event.respond("اول آیدی گپ رو تنظیم کن")
+        field = FIELD[name]
+        turn_on = not acc[field]
+        await update_field(uid, field, turn_on)
+        if turn_on:
+            start_job(uid, name)
+            await event.respond(f"▶️ {JOBS[name][0]} روشن شد (هر ۱۵ دقیقه)")
+        else:
+            stop_job(uid, name)
+            await event.respond(f"⏹ {JOBS[name][0]} خاموش شد")
+
+
+@bot.on(events.NewMessage)
+async def on_message(event):
+    uid = event.sender_id
+    text = event.raw_text.strip()
+    if text.startswith("/"):
+        return
+
+    if uid in login_state:
+        return await handle_login(event)
+
+    if uid in waiting_gap:
+        client = clients.get(uid)
+        try:
+            chat_id = int(text)
+            await client.get_dialogs()
+            await client.get_input_entity(chat_id)
+        except Exception:
+            return await event.respond("آیدی درست نیست یا اکانتت عضو این گپ نیست. دوباره بفرست:")
+        await update_field(uid, "gap_id", chat_id)
+        waiting_gap.discard(uid)
+        await event.respond("✅ آیدی گپ تنظیم شد")
+
+
+# ---------- اجرا ----------
+async def web_server():
     app = web.Application()
     app.router.add_get("/", lambda r: web.Response(text="ok"))
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", int(os.environ.get("PORT", 10000))).start()
 
+
 async def main():
-    global owner_id
     await web_server()
-    await user.connect()
-    if not await user.is_user_authorized():
-        raise SystemExit("SESSION_STRING معتبر نیست")
-    owner_id = (await user.get_me()).id
+    await init_db()
     await bot.start(bot_token=BOT_TOKEN)
-    await user.get_dialogs()
-    await asyncio.gather(user.run_until_disconnected(), bot.run_until_disconnected())
+    await restore()
+    await bot.run_until_disconnected()
+
 
 asyncio.run(main())
