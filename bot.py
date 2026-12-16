@@ -1,5 +1,6 @@
 import asyncio, os, re, ast, operator, time
 from datetime import datetime, timedelta, timezone
+import aiohttp
 import asyncpg
 from aiohttp import web
 from cryptography.fernet import Fernet
@@ -55,11 +56,13 @@ FEATURES = {
     "riazi": ("riazi_on", None),
     "saat": ("saat_on", None),
     "ping": ("ping_on", None),
+    "translate": ("translate_on", None),
 }
 LABELS = {
     "karkhone": "کارخونه", "miner": "ماینر", "miow": "میو",
     "mahi": "ماهی", "pishi": "پیشی", "roulette": "رولت",
     "riazi": "ریاضی", "saat": "ساعت پروفایل", "ping": "پینگ",
+    "translate": "ترجمه",
 }
 SET_NAMES = {
     "کارخونه": "karkhone", "ماینر": "miner", "میو": "miow",
@@ -75,6 +78,7 @@ DESC = {
     "riazi": "🧮 ریاضی: هر عبارت ریاضی که خودت توی تلگرام می‌فرستی (مثل 2*2 یا (3+4)*5) همون‌جا ادیت می‌شه و جوابش کنارش نوشته می‌شه. فقط پیام‌های خودت قابل ادیت هستن.",
     "saat": "⏰ ساعت پروفایل: هر دقیقه ساعت تهران رو کنار اسم پروفایلت می‌ذاره (مثلاً 12:56). وقتی خاموشش کنی، اسم قبلی برمی‌گرده.",
     "ping": "🏓 پینگ: هر وقت خودت «پینگ» رو توی هر چتی بفرستی، همون پیام ادیت می‌شه و میشه «پینگ شما: ... ms».",
+    "translate": "🌐 ترجمه: وقتی روی هر پیامی ریپلای کنی و خودت بنویسی «ترجمه»، متن اون پیام به فارسی ترجمه می‌شه و پیام خودت ادیت می‌شه به ترجمه‌ش.",
 }
 
 bot = TelegramClient(StringSession(), API_ID, API_HASH)
@@ -94,7 +98,7 @@ def main_menu():
         [Button.inline("🐟 ماهی", b"mahi"), Button.inline("🐈 پیشی", b"pishi")],
         [Button.inline("🎰 رولت میو", b"roulette")],
         [Button.inline("🧮 ریاضی", b"riazi"), Button.inline("⏰ ساعت پروفایل", b"saat")],
-        [Button.inline("🏓 پینگ", b"ping")],
+        [Button.inline("🏓 پینگ", b"ping"), Button.inline("🌐 ترجمه", b"translate")],
     ]
 
 
@@ -118,7 +122,8 @@ async def init_db():
                 "roulette_on BOOLEAN NOT NULL DEFAULT FALSE", "roulette_gap BIGINT",
                 "riazi_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "saat_on BOOLEAN NOT NULL DEFAULT FALSE", "saat_base TEXT",
-                "ping_on BOOLEAN NOT NULL DEFAULT FALSE"):
+                "ping_on BOOLEAN NOT NULL DEFAULT FALSE",
+                "translate_on BOOLEAN NOT NULL DEFAULT FALSE"):
         await db.execute(f"ALTER TABLE accounts ADD COLUMN IF NOT EXISTS {col}")
     await db.execute("""
         CREATE TABLE IF NOT EXISTS tabchi_texts (
@@ -249,6 +254,17 @@ async def measure_ping(client):
     return int((time.perf_counter() - t0) * 1000)
 
 
+# ---------- ترجمه ----------
+async def translate_to_fa(text):
+    params = {"client": "gtx", "sl": "auto", "tl": "fa", "dt": "t", "q": text}
+    timeout = aiohttp.ClientTimeout(total=10)
+    async with aiohttp.ClientSession(timeout=timeout) as s:
+        async with s.get("https://translate.googleapis.com/translate_a/single", params=params) as r:
+            data = await r.json(content_type=None)
+    result = "".join(part[0] for part in data[0] if part and part[0])
+    return result[:4000]
+
+
 # ---------- کلاینت سلف هر کاربر ----------
 def attach_handlers(uid, client):
     async def on_tabchi_command(event):
@@ -290,6 +306,21 @@ def attach_handlers(uid, client):
         except Exception:
             pass
 
+    async def on_translate(event):
+        if event.raw_text.strip() != "ترجمه" or not event.is_reply:
+            return
+        acc = await get_account(uid)
+        if not acc or not acc["translate_on"]:
+            return
+        try:
+            replied = await event.get_reply_message()
+            if not replied or not replied.raw_text:
+                return
+            fa = await translate_to_fa(replied.raw_text)
+            await event.edit(fa)
+        except Exception:
+            pass
+
     client.add_event_handler(
         on_tabchi_command,
         events.NewMessage(outgoing=True, pattern=r"^تبچ[یي] متن (\d+) (\d+)$"),
@@ -299,6 +330,7 @@ def attach_handlers(uid, client):
         events.NewMessage(outgoing=True, pattern=r"^تنظیم (کارخونه|ماینر|میو|ماهی|پیشی|رولت)$"),
     )
     client.add_event_handler(on_ping, events.NewMessage(outgoing=True, pattern=r"^پینگ$"))
+    client.add_event_handler(on_translate, events.NewMessage(outgoing=True, pattern=r"^ترجمه$"))
     client.add_event_handler(on_outgoing_message, events.NewMessage(outgoing=True))
 
 
@@ -568,7 +600,7 @@ def start_named(uid, name):
         spawn((uid, "roulette"), roulette_loop(uid))
     elif name == "saat":
         spawn((uid, "saat"), saat_loop(uid))
-    elif name in ("riazi", "ping"):
+    elif name in ("riazi", "ping", "translate"):
         return  # این‌ها تسک جدا ندارن؛ هندلر خودشون روشن/خاموش رو چک می‌کنه
     else:
         spawn((uid, name), job_loop(uid, name))
