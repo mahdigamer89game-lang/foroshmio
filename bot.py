@@ -14,7 +14,7 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 DATABASE_URL = os.environ["DATABASE_URL"]
 fernet = Fernet(os.environ["ENCRYPTION_KEY"].encode())
 
-INTERVAL = 15 * 60          # کارخونه و ماینر
+INTERVAL = 15 * 60          # کارخونه، ماینر، ماهی، پیشی
 MIOW_INTERVAL = 5 * 60      # میو
 MIN_TABCHI_INTERVAL = 30    # حداقل فاصله‌ی تبچی (ثانیه)
 CANCEL_CHARS = ("❌", "✖", "✗", "×")
@@ -31,6 +31,12 @@ JOBS = {
         ["بازار ارز", "USDT", "100%", "CONFIRM"],
         ["تبدیل توکن", "USDT", "100%", "CONFIRM"],
     ]),
+    "mahi": ("ماهی", [
+        ["بده پیشی بخوره"],
+    ]),
+    "pishi": ("پیشی", [
+        ["برداشت میو پوینت ها"],
+    ]),
 }
 
 # هر بخش: (ستون روشن/خاموش، ستون گپ)
@@ -38,13 +44,17 @@ FEATURES = {
     "karkhone": ("karkhone_on", "karkhone_gap"),
     "miner": ("miner_on", "miner_gap"),
     "miow": ("miow_on", "miow_gap"),
+    "mahi": ("mahi_on", "mahi_gap"),
+    "pishi": ("pishi_on", "pishi_gap"),
 }
-LABELS = {"karkhone": "کارخونه", "miner": "ماینر", "miow": "میو"}
-SET_NAMES = {"کارخونه": "karkhone", "ماینر": "miner", "میو": "miow"}
+LABELS = {"karkhone": "کارخونه", "miner": "ماینر", "miow": "میو", "mahi": "ماهی", "pishi": "پیشی"}
+SET_NAMES = {"کارخونه": "karkhone", "ماینر": "miner", "میو": "miow", "ماهی": "mahi", "پیشی": "pishi"}
 DESC = {
     "karkhone": "🏭 کارخونه: هر ۱۵ دقیقه پنل کارخونه رو باز می‌کنه، محصول انبار رو می‌فروشه و تولید رو شروع می‌کنه.",
     "miner": "⛏️ ماینر: هر ۱۵ دقیقه ماینر رو باز می‌کنه، توکن رو به USDT تبدیل و توکن‌های بازار ارز رو می‌فروشه.",
     "miow": "🐱 میو: هر ۵ دقیقه کلمه‌ی «میو» رو توی گپ تنظیم‌شده می‌فرسته.",
+    "mahi": "🐟 ماهی: هر ۱۵ دقیقه کلمه‌ی «ماهی» رو توی گپ تنظیم‌شده می‌فرسته و دکمه‌ی «بده پیشی بخوره» رو می‌زنه.",
+    "pishi": "🐈 پیشی: هر ۱۵ دقیقه کلمه‌ی «پیشی» رو توی گپ تنظیم‌شده می‌فرسته و دکمه‌ی «برداشت میو پوینت ها» رو می‌زنه.",
 }
 
 bot = TelegramClient(StringSession(), API_ID, API_HASH)
@@ -61,6 +71,7 @@ def main_menu():
         [Button.inline("🔑 فعال‌سازی سلف", b"activate_menu")],
         [Button.inline("🏭 کارخونه", b"karkhone"), Button.inline("⛏️ ماینر", b"miner")],
         [Button.inline("🐱 میو", b"miow"), Button.inline("📢 تبچی", b"tabchi")],
+        [Button.inline("🐟 ماهی", b"mahi"), Button.inline("🐈 پیشی", b"pishi")],
     ]
 
 
@@ -77,10 +88,11 @@ async def init_db():
             miner_on BOOLEAN NOT NULL DEFAULT FALSE
         )
     """)
-    await db.execute("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS miow_on BOOLEAN NOT NULL DEFAULT FALSE")
-    await db.execute("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS karkhone_gap BIGINT")
-    await db.execute("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS miner_gap BIGINT")
-    await db.execute("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS miow_gap BIGINT")
+    for col in ("miow_on BOOLEAN NOT NULL DEFAULT FALSE",
+                "karkhone_gap BIGINT", "miner_gap BIGINT", "miow_gap BIGINT",
+                "mahi_on BOOLEAN NOT NULL DEFAULT FALSE", "mahi_gap BIGINT",
+                "pishi_on BOOLEAN NOT NULL DEFAULT FALSE", "pishi_gap BIGINT"):
+        await db.execute(f"ALTER TABLE accounts ADD COLUMN IF NOT EXISTS {col}")
     await db.execute("""
         CREATE TABLE IF NOT EXISTS tabchi_texts (
             tg_id BIGINT NOT NULL,
@@ -156,7 +168,7 @@ def attach_handlers(uid, client):
 
     async def on_set_gap(event):
         name = SET_NAMES[event.pattern_match.group(1)]
-        await update_field(uid, f"{name}_gap", event.chat_id)
+        await update_field(uid, f"{FEATURES[name][1]}", event.chat_id)
         try:
             await event.delete()
         except Exception:
@@ -169,7 +181,7 @@ def attach_handlers(uid, client):
     )
     client.add_event_handler(
         on_set_gap,
-        events.NewMessage(outgoing=True, pattern=r"^تنظیم (کارخونه|ماینر|میو)$"),
+        events.NewMessage(outgoing=True, pattern=r"^تنظیم (کارخونه|ماینر|میو|ماهی|پیشی)$"),
     )
 
 
@@ -205,7 +217,7 @@ async def handle_tabchi_command(uid, event, n, sec):
     await bot.send_message(uid, f"✅ متن {n} هر {sec} ثانیه توی این گروه فرستاده می‌شه")
 
 
-# ---------- کلیک دکمه‌ها (کارخونه و ماینر) ----------
+# ---------- کلیک دکمه‌ها ----------
 def clean(text):
     for a, b in (("ي", "ی"), ("ك", "ک"), ("\u200c", ""), ("\ufe0f", ""), ("٪", "%"), (" ", "")):
         text = text.replace(a, b)
@@ -376,7 +388,6 @@ async def begin_login(uid, reply):
 
 
 async def deactivate(uid, reply):
-    # همه‌ی جاب‌ها و تبچی‌های این کاربر متوقف بشن
     for key in [k for k in running if k[0] == uid]:
         kill(key)
     login_state.pop(uid, None)
@@ -432,10 +443,10 @@ async def handle_login(event):
     login_state.pop(uid, None)
     await save_session(uid, session_str)
     await start_user_client(uid, session_str)
-    await event.respond("✅ سلف فعال شد. حالا توی گپ مورد نظر بنویس: تنظیم کارخونه / تنظیم ماینر / تنظیم میو")
+    await event.respond("✅ سلف فعال شد. حالا توی گپ مورد نظر بنویس: تنظیم کارخونه / ماینر / میو / ماهی / پیشی")
 
 
-# ---------- منوی هر بخش (کارخونه، ماینر، میو) ----------
+# ---------- منوی هر بخش ----------
 async def feature_menu(uid, name, reply):
     on_col, gap_col = FEATURES[name]
     acc = await get_account(uid)
