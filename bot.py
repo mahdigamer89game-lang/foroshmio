@@ -20,10 +20,11 @@ STAR_POS = -1   # موقعیت ستاره توی ردیف محصول: -1 = آخ�
 
 # "?" اول یعنی اختیاری؛ "|" یعنی یکی از این دکمه‌ها؛
 # "CONFIRM" یعنی ✅ کنار ❌؛ "STAR" یعنی دکمه‌ی ستاره (ایموجی پرمیوم، بی‌متن)
+# کلمه‌ی کوتاه‌تر = پیدا کردن مطمئن‌تر (با تطبیق جزئی)
 JOBS = {
     "karkhone": ("کارخونه میویی", [
-        ["انبار", "STAR", "100%", "فروش محصول"],
-        ["تولید", "تولیدی تکنولوژی پیشرفته", "?STAR", "?100%", "شروع تولید"],
+        ["انبار", "STAR", "100%", "فروش"],
+        ["تولید", "تولیدی تکنولوژی پیشرفته", "?STAR", "?100%", "شروع"],
     ]),
     "miner": ("ماینر میویی", [
         ["بازار ارز", "USDT", "100%", "CONFIRM"],
@@ -116,7 +117,7 @@ async def click_button(client, chat, sent_id, label):
     key = label.lstrip("?")
     names = [clean(x) for x in key.split("|")]
     seen = []
-    for _ in range(15):
+    for _ in range(25):
         await asyncio.sleep(2)
         msgs = await client.get_messages(chat, limit=30)
         msgs = sorted([m for m in msgs if m.id > sent_id and m.buttons],
@@ -148,13 +149,13 @@ async def click_button(client, chat, sent_id, label):
                     return
                 continue
 
-            for exact in (True, False):
-                for row in m.buttons:
-                    for btn in row:
-                        t = clean(visible(btn.text))
-                        if any((t == w) if exact else (w in t) for w in names):
-                            await btn.click()
-                            return
+            # تطبیق جزئی: اگه هر کدوم از کلمات داخل متن دکمه باشه
+            for btn_row in m.buttons:
+                for btn in btn_row:
+                    t = clean(visible(btn.text))
+                    if t and any(w in t for w in names):
+                        await btn.click()
+                        return
     if optional:
         return
     raise RuntimeError(f"دکمه «{key}» پیدا نشد. دکمه‌های آخرین پیام: {seen}")
