@@ -104,6 +104,11 @@ def clean(text):
     return text.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")).lower()
 
 
+def visible(text):
+    # کاراکترهای نامرئی (مثل \u200b) رو خالی حساب کن
+    return (text or "").replace("\u200b", "").replace("\ufe0f", "").strip()
+
+
 async def click_button(client, chat, sent_id, label):
     optional = label.startswith("?")
     key = label.lstrip("?")
@@ -112,22 +117,22 @@ async def click_button(client, chat, sent_id, label):
     for _ in range(15):
         await asyncio.sleep(2)
         msgs = await client.get_messages(chat, limit=30)
-        # فقط پیام‌های جدیدتر از دستور ما که دکمه دارن، جدیدترین اول
         msgs = sorted([m for m in msgs if m.id > sent_id and m.buttons],
                       key=lambda m: m.id, reverse=True)
         for m in msgs:
             seen = [[repr(b.text) for b in row] for row in m.buttons]
             if key == "CONFIRM":
-                # تأیید = دکمه‌ی اول ردیفی که دکمه‌ی دومش ❌ است یا متن ندارد
+                # تأیید = دکمه‌ی اول ردیفی که دو دکمه داره و دومیش
+                # خالی (ایموجی پرمیوم) یا ❌ است
                 for row in m.buttons:
-                    if len(row) == 2 and (not row[1].text or any(c in row[1].text for c in CANCEL_CHARS)):
+                    if len(row) == 2 and (not visible(row[1].text) or any(c in row[1].text for c in CANCEL_CHARS)):
                         await row[0].click()
                         return
                 continue
             for exact in (True, False):
                 for row in m.buttons:
                     for btn in row:
-                        t = clean(btn.text or "")
+                        t = clean(visible(btn.text))
                         if any((t == w) if exact else (w in t) for w in names):
                             await btn.click()
                             return
