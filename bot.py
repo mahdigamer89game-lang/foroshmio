@@ -15,14 +15,17 @@ DATABASE_URL = os.environ["DATABASE_URL"]
 fernet = Fernet(os.environ["ENCRYPTION_KEY"].encode())
 
 INTERVAL = 15 * 60
+CANCEL_CHARS = ("❌", "✖", "✗", "×")
+
+# "?" اول یعنی اختیاری؛ "|" یعنی یکی از این دکمه‌ها؛ "CONFIRM" یعنی دکمه‌ی ✅ کنار ❌
 JOBS = {
     "karkhone": ("کارخونه میویی", [
         ["انبار", "⭐|🌟", "100%", "فروش محصول"],
         ["تولید", "تولیدی تکنولوژی پیشرفته", "?⭐|🌟", "?100%", "شروع تولید"],
     ]),
     "miner": ("ماینر میویی", [
-        ["بازار ارز", "USDT", "100%", "✔|✅|✓"],
-        ["تبدیل توکن", "USDT", "100%", "✔|✅|✓"],
+        ["بازار ارز", "USDT", "100%", "CONFIRM"],
+        ["تبدیل توکن", "USDT", "100%", "CONFIRM"],
     ]),
 }
 FIELD = {"karkhone": "karkhone_on", "miner": "miner_on"}
@@ -103,15 +106,25 @@ def clean(text):
 
 async def click_button(client, chat, sent_id, label):
     optional = label.startswith("?")
-    names = [clean(x) for x in label.lstrip("?").split("|")]
+    key = label.lstrip("?")
+    names = [clean(x) for x in key.split("|")]
+    last_texts = []
     for _ in range(15):
         await asyncio.sleep(2)
         msgs = await client.get_messages(chat, limit=30)
         msgs = [m for m in msgs if m.id > sent_id and m.buttons]
         msgs = [m for m in msgs if m.reply_to_msg_id in (sent_id, None)]
         msgs.sort(key=lambda m: m.reply_to_msg_id != sent_id)
-        for exact in (True, False):
-            for m in msgs:
+        for m in msgs:
+            last_texts = [repr(b.text) for row in m.buttons for b in row]
+            if key == "CONFIRM":
+                # تأیید = دکمه‌ی اول ردیفی که دکمه‌ی دومش ❌ (یا بدون متن) است
+                for row in m.buttons:
+                    if len(row) == 2 and (not row[1].text or any(c in row[1].text for c in CANCEL_CHARS)):
+                        await row[0].click()
+                        return
+                continue
+            for exact in (True, False):
                 for row in m.buttons:
                     for btn in row:
                         t = clean(btn.text)
@@ -120,7 +133,7 @@ async def click_button(client, chat, sent_id, label):
                             return
     if optional:
         return
-    raise RuntimeError(f"دکمه «{label}» پیدا نشد")
+    raise RuntimeError(f"دکمه «{key}» پیدا نشد. دکمه‌های پیام: {last_texts}")
 
 
 # ---------- جاب‌ها ----------
