@@ -14,10 +14,11 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 DATABASE_URL = os.environ["DATABASE_URL"]
 fernet = Fernet(os.environ["ENCRYPTION_KEY"].encode())
 
-INTERVAL = 15 * 60          # کارخونه، ماینر، ماهی، پیشی
+INTERVAL = 15 * 60          # کارخونه، ماینر، ماهی، پیشی، رولت
 MIOW_INTERVAL = 5 * 60      # میو
 MIN_TABCHI_INTERVAL = 30    # حداقل فاصله‌ی تبچی (ثانیه)
 CANCEL_CHARS = ("❌", "✖", "✗", "×")
+ROULETTE_MARK = ("🔄", "🔁")
 STAR_POS = -1
 
 # "?" اول یعنی اختیاری؛ "|" یعنی یکی از این دکمه‌ها؛
@@ -46,15 +47,23 @@ FEATURES = {
     "miow": ("miow_on", "miow_gap"),
     "mahi": ("mahi_on", "mahi_gap"),
     "pishi": ("pishi_on", "pishi_gap"),
+    "roulette": ("roulette_on", "roulette_gap"),
 }
-LABELS = {"karkhone": "کارخونه", "miner": "ماینر", "miow": "میو", "mahi": "ماهی", "pishi": "پیشی"}
-SET_NAMES = {"کارخونه": "karkhone", "ماینر": "miner", "میو": "miow", "ماهی": "mahi", "پیشی": "pishi"}
+LABELS = {
+    "karkhone": "کارخونه", "miner": "ماینر", "miow": "میو",
+    "mahi": "ماهی", "pishi": "پیشی", "roulette": "رولت",
+}
+SET_NAMES = {
+    "کارخونه": "karkhone", "ماینر": "miner", "میو": "miow",
+    "ماهی": "mahi", "پیشی": "pishi", "رولت": "roulette",
+}
 DESC = {
     "karkhone": "🏭 کارخونه: هر ۱۵ دقیقه پنل کارخونه رو باز می‌کنه، محصول انبار رو می‌فروشه و تولید رو شروع می‌کنه.",
     "miner": "⛏️ ماینر: هر ۱۵ دقیقه ماینر رو باز می‌کنه، توکن رو به USDT تبدیل و توکن‌های بازار ارز رو می‌فروشه.",
     "miow": "🐱 میو: هر ۵ دقیقه کلمه‌ی «میو» رو توی گپ تنظیم‌شده می‌فرسته.",
     "mahi": "🐟 ماهی: هر ۱۵ دقیقه کلمه‌ی «ماهی» رو توی گپ تنظیم‌شده می‌فرسته و دکمه‌ی «بده پیشی بخوره» رو می‌زنه.",
     "pishi": "🐈 پیشی: هر ۱۵ دقیقه کلمه‌ی «پیشی» رو توی گپ تنظیم‌شده می‌فرسته و دکمه‌ی «برداشت میو پوینت ها» رو می‌زنه.",
+    "roulette": "🎰 رولت میو: هر ۱۵ دقیقه «رولت میویی» رو می‌فرسته، «بازی جهانی» رو می‌زنه، صبر می‌کنه تا 🔄 کنار اسم خودش بیاد و بعد روی یکی از گزینه‌های دیگه کلیک می‌کنه.",
 }
 
 bot = TelegramClient(StringSession(), API_ID, API_HASH)
@@ -72,6 +81,7 @@ def main_menu():
         [Button.inline("🏭 کارخونه", b"karkhone"), Button.inline("⛏️ ماینر", b"miner")],
         [Button.inline("🐱 میو", b"miow"), Button.inline("📢 تبچی", b"tabchi")],
         [Button.inline("🐟 ماهی", b"mahi"), Button.inline("🐈 پیشی", b"pishi")],
+        [Button.inline("🎰 رولت میو", b"roulette")],
     ]
 
 
@@ -91,7 +101,8 @@ async def init_db():
     for col in ("miow_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "karkhone_gap BIGINT", "miner_gap BIGINT", "miow_gap BIGINT",
                 "mahi_on BOOLEAN NOT NULL DEFAULT FALSE", "mahi_gap BIGINT",
-                "pishi_on BOOLEAN NOT NULL DEFAULT FALSE", "pishi_gap BIGINT"):
+                "pishi_on BOOLEAN NOT NULL DEFAULT FALSE", "pishi_gap BIGINT",
+                "roulette_on BOOLEAN NOT NULL DEFAULT FALSE", "roulette_gap BIGINT"):
         await db.execute(f"ALTER TABLE accounts ADD COLUMN IF NOT EXISTS {col}")
     await db.execute("""
         CREATE TABLE IF NOT EXISTS tabchi_texts (
@@ -168,7 +179,7 @@ def attach_handlers(uid, client):
 
     async def on_set_gap(event):
         name = SET_NAMES[event.pattern_match.group(1)]
-        await update_field(uid, f"{FEATURES[name][1]}", event.chat_id)
+        await update_field(uid, FEATURES[name][1], event.chat_id)
         try:
             await event.delete()
         except Exception:
@@ -181,7 +192,7 @@ def attach_handlers(uid, client):
     )
     client.add_event_handler(
         on_set_gap,
-        events.NewMessage(outgoing=True, pattern=r"^تنظیم (کارخونه|ماینر|میو|ماهی|پیشی)$"),
+        events.NewMessage(outgoing=True, pattern=r"^تنظیم (کارخونه|ماینر|میو|ماهی|پیشی|رولت)$"),
     )
 
 
@@ -274,6 +285,61 @@ async def click_button(client, chat, sent_id, label):
     raise RuntimeError(f"دکمه «{key}» پیدا نشد. دکمه‌های آخرین پیام: {seen}")
 
 
+# ---------- رولت ----------
+async def roulette_round(client, chat):
+    sent = await client.send_message(chat, "رولت میویی")
+    await click_button(client, chat, sent.id, "بازی جهانی")
+    me = await client.get_me()
+    my_names = [clean(n) for n in (me.first_name, me.username) if n]
+    seen = []
+    # حداکثر ۶ دقیقه صبر می‌کنه (هر ۱۰ ثانیه چک می‌کنه)
+    for _ in range(36):
+        await asyncio.sleep(10)
+        msgs = await client.get_messages(chat, limit=30)
+        msgs = sorted([m for m in msgs if m.id > sent.id and m.buttons],
+                      key=lambda m: m.id, reverse=True)
+        for m in msgs:
+            seen = [[repr(b.text) for b in row] for row in m.buttons]
+            mine = None
+            others = []
+            for row in m.buttons:
+                for b in row:
+                    t = visible(b.text)
+                    if not t:
+                        continue
+                    ct = clean(t)
+                    if "بازیجهانی" in ct:
+                        continue
+                    if any(n and n in ct for n in my_names):
+                        mine = mine or t
+                    else:
+                        others.append(b)
+            # وقتی 🔄 کنار اسم خودم اومد، روی یکی از گزینه‌های دیگه بزن
+            if mine and any(mk in mine for mk in ROULETTE_MARK) and others:
+                await others[0].click()
+                return
+    raise RuntimeError(f"🔄 کنار اسم اکانت نیومد یا گزینه‌ای پیدا نشد. دکمه‌های آخرین پیام: {seen}")
+
+
+async def roulette_loop(uid):
+    key = (uid, "roulette")
+    try:
+        while True:
+            acc = await get_account(uid)
+            if not acc or not acc["roulette_on"]:
+                return
+            client = clients.get(uid)
+            if client and acc["roulette_gap"]:
+                try:
+                    await roulette_round(client, acc["roulette_gap"])
+                except Exception as e:
+                    await bot.send_message(uid, f"خطا در رولت میو: {e}")
+            await asyncio.sleep(INTERVAL)
+    finally:
+        if running.get(key) is asyncio.current_task():
+            running.pop(key, None)
+
+
 # ---------- جاب‌ها ----------
 async def job_loop(uid, name):
     command, stages = JOBS[name]
@@ -349,6 +415,8 @@ def kill(key):
 def start_named(uid, name):
     if name == "miow":
         spawn((uid, "miow"), miow_loop(uid))
+    elif name == "roulette":
+        spawn((uid, "roulette"), roulette_loop(uid))
     else:
         spawn((uid, name), job_loop(uid, name))
 
@@ -443,7 +511,7 @@ async def handle_login(event):
     login_state.pop(uid, None)
     await save_session(uid, session_str)
     await start_user_client(uid, session_str)
-    await event.respond("✅ سلف فعال شد. حالا توی گپ مورد نظر بنویس: تنظیم کارخونه / ماینر / میو / ماهی / پیشی")
+    await event.respond("✅ سلف فعال شد. حالا توی گپ مورد نظر بنویس: تنظیم کارخونه / ماینر / میو / ماهی / پیشی / رولت")
 
 
 # ---------- منوی هر بخش ----------
