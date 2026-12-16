@@ -133,12 +133,19 @@ async def click_button(client, chat, sent_id, label):
                 continue
 
             if key == "STAR":
-                # ستاره = ردیفی با چند دکمه‌ی بی‌متن (ایموجی پرمیوم)؛
-                # دکمه‌ی تک قرمز (بستن) حذف می‌شه چون ردیفش یک دکمه‌ست
-                for row in m.buttons:
-                    if len(row) >= 2 and all(not visible(b.text) for b in row):
-                        await row[STAR_POS].click()
-                        return
+                last = len(m.buttons) - 1
+                # اول: ردیف‌های چندتایی بی‌متن (لیست محصولات)
+                multi = [r for r in m.buttons
+                         if len(r) >= 2 and all(not visible(b.text) for b in r)]
+                if multi:
+                    await multi[0][STAR_POS].click()
+                    return
+                # بعد: ردیف تکی بی‌متن (مثل ستاره‌ی پنل انبار)، به جز آخرین ردیف که دکمه‌ی بستنه
+                single = [r for i, r in enumerate(m.buttons)
+                          if i != last and len(r) == 1 and not visible(r[0].text)]
+                if single:
+                    await single[0][0].click()
+                    return
                 continue
 
             for exact in (True, False):
