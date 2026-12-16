@@ -32,14 +32,25 @@ JOBS = {
         ["تبدیل توکن", "USDT", "100%", "CONFIRM"],
     ]),
 }
-FIELD = {"karkhone": "karkhone_on", "miner": "miner_on", "miow": "miow_on"}
+
+# هر بخش: (ستون روشن/خاموش، ستون گپ)
+FEATURES = {
+    "karkhone": ("karkhone_on", "karkhone_gap"),
+    "miner": ("miner_on", "miner_gap"),
+    "miow": ("miow_on", "miow_gap"),
+}
 LABELS = {"karkhone": "کارخونه", "miner": "ماینر", "miow": "میو"}
+SET_NAMES = {"کارخونه": "karkhone", "ماینر": "miner", "میو": "miow"}
+DESC = {
+    "karkhone": "🏭 کارخونه: هر ۱۵ دقیقه پنل کارخونه رو باز می‌کنه، محصول انبار رو می‌فروشه و تولید رو شروع می‌کنه.",
+    "miner": "⛏️ ماینر: هر ۱۵ دقیقه ماینر رو باز می‌کنه، توکن رو به USDT تبدیل و توکن‌های بازار ارز رو می‌فروشه.",
+    "miow": "🐱 میو: هر ۵ دقیقه کلمه‌ی «میو» رو توی گپ تنظیم‌شده می‌فرسته.",
+}
 
 bot = TelegramClient(StringSession(), API_ID, API_HASH)
 db = None
 clients = {}                 # uid -> کلاینت سلف فعال
 login_state = {}             # uid -> وضعیت ورود
-waiting_gap = set()          # کاربرهایی که باید آیدی گپ بفرستن
 waiting_tabchi_text = set()  # کاربرهایی که باید متن تبچی بفرستن
 running = {}                 # (uid, name) -> task
 locks = {}                   # قفل جدا برای هر کاربر
@@ -47,8 +58,7 @@ locks = {}                   # قفل جدا برای هر کاربر
 
 def main_menu():
     return [
-        [Button.inline("🔑 فعال‌سازی سلف", b"activate")],
-        [Button.inline("💬 گپ", b"gap")],
+        [Button.inline("🔑 فعال‌سازی سلف", b"activate_menu")],
         [Button.inline("🏭 کارخونه", b"karkhone"), Button.inline("⛏️ ماینر", b"miner")],
         [Button.inline("🐱 میو", b"miow"), Button.inline("📢 تبچی", b"tabchi")],
     ]
@@ -68,6 +78,9 @@ async def init_db():
         )
     """)
     await db.execute("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS miow_on BOOLEAN NOT NULL DEFAULT FALSE")
+    await db.execute("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS karkhone_gap BIGINT")
+    await db.execute("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS miner_gap BIGINT")
+    await db.execute("ALTER TABLE accounts ADD COLUMN IF NOT EXISTS miow_gap BIGINT")
     await db.execute("""
         CREATE TABLE IF NOT EXISTS tabchi_texts (
             tg_id BIGINT NOT NULL,
@@ -96,6 +109,11 @@ async def save_session(uid, session_str):
 async def update_field(uid, field, value):
     # field فقط از لیست داخلی کد می‌آید، نه از کاربر
     await db.execute(f"UPDATE accounts SET {field}=$2 WHERE tg_id=$1", uid, value)
+
+
+async def delete_account(uid):
+    await db.execute("DELETE FROM accounts WHERE tg_id=$1", uid)
+    await db.execute("DELETE FROM tabchi_texts WHERE tg_id=$1", uid)
 
 
 async def get_tabchi(uid, idx):
@@ -136,9 +154,22 @@ def attach_handlers(uid, client):
         sec = int(event.pattern_match.group(2))
         await handle_tabchi_command(uid, event, n, sec)
 
+    async def on_set_gap(event):
+        name = SET_NAMES[event.pattern_match.group(1)]
+        await update_field(uid, f"{name}_gap", event.chat_id)
+        try:
+            await event.delete()
+        except Exception:
+            pass
+        await bot.send_message(uid, f"✅ گپ {LABELS[name]} همین گپ تنظیم شد")
+
     client.add_event_handler(
         on_tabchi_command,
         events.NewMessage(outgoing=True, pattern=r"^تبچ[یي] متن (\d+) (\d+)$"),
+    )
+    client.add_event_handler(
+        on_set_gap,
+        events.NewMessage(outgoing=True, pattern=r"^تنظیم (کارخونه|ماینر|میو)$"),
     )
 
 
@@ -234,13 +265,14 @@ async def click_button(client, chat, sent_id, label):
 # ---------- جاب‌ها ----------
 async def job_loop(uid, name):
     command, stages = JOBS[name]
+    gap_col = FEATURES[name][1]
     while True:
         client = clients.get(uid)
         acc = await get_account(uid)
-        if client is None or not acc or not acc["gap_id"]:
+        if client is None or not acc or not acc[gap_col]:
             await asyncio.sleep(INTERVAL)
             continue
-        gap = acc["gap_id"]
+        gap = acc[gap_col]
         async with locks.setdefault(uid, asyncio.Lock()):
             for number, stage in enumerate(stages, 1):
                 try:
@@ -261,9 +293,9 @@ async def miow_loop(uid):
             if not acc or not acc["miow_on"]:
                 return
             client = clients.get(uid)
-            if client and acc["gap_id"]:
+            if client and acc["miow_gap"]:
                 try:
-                    await client.send_message(acc["gap_id"], "میو")
+                    await client.send_message(acc["miow_gap"], "میو")
                 except Exception as e:
                     await bot.send_message(uid, f"خطا در میو: {e}")
             await asyncio.sleep(MIOW_INTERVAL)
@@ -322,14 +354,14 @@ async def restore():
         except Exception:
             continue
         if client:
-            for name, field in FIELD.items():
-                if row[field]:
+            for name, (on_col, _) in FEATURES.items():
+                if row[on_col]:
                     start_named(uid, name)
     for row in await db.fetch("SELECT tg_id, idx FROM tabchi_texts WHERE active AND chat_id IS NOT NULL"):
         start_tabchi(row["tg_id"], row["idx"])
 
 
-# ---------- فعال‌سازی سلف ----------
+# ---------- فعال‌سازی و غیرفعال‌سازی سلف ----------
 async def begin_login(uid, reply):
     old = login_state.pop(uid, None)
     if old:
@@ -341,6 +373,24 @@ async def begin_login(uid, reply):
     await client.connect()
     login_state[uid] = {"phase": "phone", "client": client}
     await reply("شمارتو وارد کن (با کد کشور، مثلاً +98912xxxxxxx):")
+
+
+async def deactivate(uid, reply):
+    # همه‌ی جاب‌ها و تبچی‌های این کاربر متوقف بشن
+    for key in [k for k in running if k[0] == uid]:
+        kill(key)
+    login_state.pop(uid, None)
+    client = clients.pop(uid, None)
+    if client:
+        try:
+            await client.log_out()   # خروج از اکانت روی خود تلگرام
+        except Exception:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+    await delete_account(uid)
+    await reply("🚫 سلف غیرفعال شد، از اکانتت خارج شد و تنظیماتت پاک شد.")
 
 
 async def handle_login(event):
@@ -382,7 +432,39 @@ async def handle_login(event):
     login_state.pop(uid, None)
     await save_session(uid, session_str)
     await start_user_client(uid, session_str)
-    await event.respond("✅ سلف فعال شد. حالا آیدی گپت رو تنظیم کن (دکمه 💬 گپ).")
+    await event.respond("✅ سلف فعال شد. حالا توی گپ مورد نظر بنویس: تنظیم کارخونه / تنظیم ماینر / تنظیم میو")
+
+
+# ---------- منوی هر بخش (کارخونه، ماینر، میو) ----------
+async def feature_menu(uid, name, reply):
+    on_col, gap_col = FEATURES[name]
+    acc = await get_account(uid)
+    on = bool(acc and acc[on_col])
+    gap = acc[gap_col] if acc else None
+    status = "🟢 روشن" if on else "⚪ خاموش"
+    gap_txt = ("✅ تنظیم شده" if gap
+               else f"❌ تنظیم نشده (توی گپ مورد نظر بنویس: تنظیم {LABELS[name]})")
+    text = f"{DESC[name]}\n\nوضعیت: {status}\nگپ: {gap_txt}"
+    if on:
+        btn = Button.inline("⏹ خاموش", f"off:{name}".encode())
+    else:
+        btn = Button.inline("▶️ روشن", f"on:{name}".encode())
+    await reply(text, buttons=[[btn], [Button.inline("🔙 بازگشت", b"back")]])
+
+
+async def set_feature(uid, name, on, reply):
+    on_col, gap_col = FEATURES[name]
+    acc = await get_account(uid)
+    if on:
+        if not acc or not acc[gap_col]:
+            await reply(f"اول توی گپ مورد نظر بنویس: تنظیم {LABELS[name]}")
+            return await feature_menu(uid, name, reply)
+        await update_field(uid, on_col, True)
+        start_named(uid, name)
+    else:
+        await update_field(uid, on_col, False)
+        kill((uid, name))
+    await feature_menu(uid, name, reply)
 
 
 # ---------- منوی تبچی ----------
@@ -412,39 +494,30 @@ async def start(event):
     await event.respond("یه گزینه انتخاب کن:", buttons=main_menu())
 
 
-@bot.on(events.NewMessage(pattern=r"^/buttons$"))
-async def show_buttons(event):
-    uid = event.sender_id
-    client = clients.get(uid)
-    acc = await get_account(uid)
-    if not client or not acc or not acc["gap_id"]:
-        return await event.respond("اول سلف و آیدی گپ رو تنظیم کن")
-    msgs = await client.get_messages(acc["gap_id"], limit=10)
-    for m in msgs:
-        if m.buttons:
-            lines = [repr(b.text) for row in m.buttons for b in row]
-            return await event.respond("\n".join(lines)[:4000])
-    await event.respond("پیام با دکمه پیدا نشد")
-
-
 @bot.on(events.CallbackQuery)
 async def on_button(event):
     uid = event.sender_id
     name = event.data.decode()
     await event.answer()
 
+    if name == "activate_menu":
+        return await event.respond("یه گزینه انتخاب کن:", buttons=[
+            [Button.inline("✅ فعال‌سازی", b"activate")],
+            [Button.inline("🚫 غیرفعال‌سازی", b"deactivate")],
+            [Button.inline("🔙 بازگشت", b"back")],
+        ])
+
     if name == "activate":
         return await begin_login(uid, event.respond)
+
+    if name == "deactivate":
+        return await deactivate(uid, event.respond)
 
     if name == "back":
         return await event.respond("یه گزینه انتخاب کن:", buttons=main_menu())
 
     if uid not in clients:
         return await event.respond("اول «🔑 فعال‌سازی سلف» رو بزن")
-
-    if name == "gap":
-        waiting_gap.add(uid)
-        return await event.respond("آیدی عددی گپ را وارد کن:")
 
     if name == "tabchi":
         return await send_tabchi_menu(uid, event.respond)
@@ -477,20 +550,14 @@ async def on_button(event):
         await event.respond(f"🗑 متن {idx} حذف شد")
         return await send_tabchi_menu(uid, event.respond)
 
-    if name in FIELD:
-        acc = await get_account(uid)
-        if not acc or not acc["gap_id"]:
-            return await event.respond("اول آیدی گپ رو تنظیم کن")
-        field = FIELD[name]
-        turn_on = not acc[field]
-        await update_field(uid, field, turn_on)
-        label = LABELS[name]
-        if turn_on:
-            start_named(uid, name)
-            await event.respond(f"▶️ {label} روشن شد")
-        else:
-            kill((uid, name))
-            await event.respond(f"⏹ {label} خاموش شد")
+    if name.startswith(("on:", "off:")):
+        action, feat = name.split(":", 1)
+        if feat in FEATURES:
+            return await set_feature(uid, feat, action == "on", event.respond)
+        return
+
+    if name in FEATURES:
+        return await feature_menu(uid, name, event.respond)
 
 
 @bot.on(events.NewMessage)
@@ -515,18 +582,6 @@ async def on_message(event):
             f"(عدد آخر = فاصله به ثانیه)"
         )
         return await send_tabchi_menu(uid, event.respond)
-
-    if uid in waiting_gap:
-        client = clients.get(uid)
-        try:
-            chat_id = int(text)
-            await client.get_dialogs()
-            await client.get_input_entity(chat_id)
-        except Exception:
-            return await event.respond("آیدی درست نیست یا اکانتت عضو این گپ نیست. دوباره بفرست:")
-        await update_field(uid, "gap_id", chat_id)
-        waiting_gap.discard(uid)
-        await event.respond("✅ آیدی گپ تنظیم شد")
 
 
 # ---------- اجرا ----------
