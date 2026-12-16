@@ -1,4 +1,5 @@
-import asyncio, os
+import asyncio, os, re, ast, operator
+from datetime import datetime, timedelta, timezone
 import asyncpg
 from aiohttp import web
 from cryptography.fernet import Fernet
@@ -7,6 +8,7 @@ from telethon.sessions import StringSession
 from telethon.errors import (
     SessionPasswordNeededError, PhoneCodeInvalidError, PhoneNumberInvalidError
 )
+from telethon.tl.functions.account import UpdateProfileRequest
 
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
@@ -17,6 +19,7 @@ fernet = Fernet(os.environ["ENCRYPTION_KEY"].encode())
 INTERVAL = 15 * 60          # کارخونه، ماینر، ماهی، پیشی، رولت
 MIOW_INTERVAL = 5 * 60      # میو
 MIN_TABCHI_INTERVAL = 30    # حداقل فاصله‌ی تبچی (ثانیه)
+TEHRAN = timezone(timedelta(hours=3, minutes=30))
 CANCEL_CHARS = ("❌", "✖", "✗", "×")
 ROULETTE_MARK = ("🔄", "🔁")
 STAR_POS = -1
@@ -40,7 +43,7 @@ JOBS = {
     ]),
 }
 
-# هر بخش: (ستون روشن/خاموش، ستون گپ)
+# هر بخش: (ستون روشن/خاموش، ستون گپ). بخشی که گپ نداره، ستون گپش None است.
 FEATURES = {
     "karkhone": ("karkhone_on", "karkhone_gap"),
     "miner": ("miner_on", "miner_gap"),
@@ -48,10 +51,13 @@ FEATURES = {
     "mahi": ("mahi_on", "mahi_gap"),
     "pishi": ("pishi_on", "pishi_gap"),
     "roulette": ("roulette_on", "roulette_gap"),
+    "riazi": ("riazi_on", None),
+    "saat": ("saat_on", None),
 }
 LABELS = {
     "karkhone": "کارخونه", "miner": "ماینر", "miow": "میو",
     "mahi": "ماهی", "pishi": "پیشی", "roulette": "رولت",
+    "riazi": "ریاضی", "saat": "ساعت پروفایل",
 }
 SET_NAMES = {
     "کارخونه": "karkhone", "ماینر": "miner", "میو": "miow",
@@ -64,6 +70,8 @@ DESC = {
     "mahi": "🐟 ماهی: هر ۱۵ دقیقه کلمه‌ی «ماهی» رو توی گپ تنظیم‌شده می‌فرسته و دکمه‌ی «بده پیشی بخوره» رو می‌زنه.",
     "pishi": "🐈 پیشی: هر ۱۵ دقیقه کلمه‌ی «پیشی» رو توی گپ تنظیم‌شده می‌فرسته و دکمه‌ی «برداشت میو پوینت ها» رو می‌زنه.",
     "roulette": "🎰 رولت میو: هر ۱۵ دقیقه «رولت میویی» رو می‌فرسته، «بازی جهانی» رو می‌زنه، صبر می‌کنه تا 🔄 کنار اسم خودش بیاد و بعد روی یکی از گزینه‌های دیگه کلیک می‌کنه.",
+    "riazi": "🧮 ریاضی: هر عبارت ریاضی که خودت توی تلگرام می‌فرستی (مثل 2*2 یا (3+4)*5) همون‌جا ادیت می‌شه و جوابش کنارش نوشته می‌شه. فقط پیام‌های خودت قابل ادیت هستن.",
+    "saat": "⏰ ساعت پروفایل: هر دقیقه ساعت تهران رو کنار اسم پروفایلت می‌ذاره (مثلاً 12:56). وقتی خاموشش کنی، اسم قبلی برمی‌گرده.",
 }
 
 bot = TelegramClient(StringSession(), API_ID, API_HASH)
@@ -82,6 +90,7 @@ def main_menu():
         [Button.inline("🐱 میو", b"miow"), Button.inline("📢 تبچی", b"tabchi")],
         [Button.inline("🐟 ماهی", b"mahi"), Button.inline("🐈 پیشی", b"pishi")],
         [Button.inline("🎰 رولت میو", b"roulette")],
+        [Button.inline("🧮 ریاضی", b"riazi"), Button.inline("⏰ ساعت پروفایل", b"saat")],
     ]
 
 
@@ -102,7 +111,9 @@ async def init_db():
                 "karkhone_gap BIGINT", "miner_gap BIGINT", "miow_gap BIGINT",
                 "mahi_on BOOLEAN NOT NULL DEFAULT FALSE", "mahi_gap BIGINT",
                 "pishi_on BOOLEAN NOT NULL DEFAULT FALSE", "pishi_gap BIGINT",
-                "roulette_on BOOLEAN NOT NULL DEFAULT FALSE", "roulette_gap BIGINT"):
+                "roulette_on BOOLEAN NOT NULL DEFAULT FALSE", "roulette_gap BIGINT",
+                "riazi_on BOOLEAN NOT NULL DEFAULT FALSE",
+                "saat_on BOOLEAN NOT NULL DEFAULT FALSE", "saat_base TEXT"):
         await db.execute(f"ALTER TABLE accounts ADD COLUMN IF NOT EXISTS {col}")
     await db.execute("""
         CREATE TABLE IF NOT EXISTS tabchi_texts (
@@ -170,6 +181,62 @@ def decrypt(s):
     return fernet.decrypt(s.encode()).decode()
 
 
+# ---------- ریاضی: محاسبه‌ی امن ----------
+ALLOWED_BIN = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+    ast.Div: operator.truediv, ast.Pow: operator.pow, ast.Mod: operator.mod,
+}
+ALLOWED_UN = {ast.USub: operator.neg, ast.UAdd: operator.pos}
+MATH_RE = re.compile(r"^[\d\s\.\+\-\*/×÷\^%\(\)]+$")
+
+
+def _eval_node(node):
+    if isinstance(node, ast.Expression):
+        return _eval_node(node.body)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) \
+            and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.BinOp) and type(node.op) in ALLOWED_BIN:
+        a = _eval_node(node.left)
+        b = _eval_node(node.right)
+        if isinstance(node.op, ast.Pow) and abs(b) > 1000:
+            raise ValueError("توان خیلی بزرگه")
+        return ALLOWED_BIN[type(node.op)](a, b)
+    if isinstance(node, ast.UnaryOp) and type(node.op) in ALLOWED_UN:
+        return ALLOWED_UN[type(node.op)](_eval_node(node.operand))
+    raise ValueError("عبارت نامعتبر")
+
+
+def _fmt(x):
+    if isinstance(x, float):
+        if x.is_integer():
+            return str(int(x))
+        return f"{x:.10f}".rstrip("0").rstrip(".")
+    return str(x)
+
+
+def safe_math(text):
+    """اگه متن یه عبارت ریاضی باشه جوابش رو برمی‌گردونه، وگرنه None."""
+    t = text.strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
+    if len(t) > 80 or not MATH_RE.match(t):
+        return None
+    expr = t.replace("×", "*").replace("÷", "/").replace("^", "**")
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError:
+        return None
+    # فقط وقتی حساب کنه که واقعاً عملیات داشته باشه (مثلاً "-5" رو حساب نکنه)
+    if not any(isinstance(n, ast.BinOp) for n in ast.walk(tree)):
+        return None
+    try:
+        val = _eval_node(tree.body)
+    except Exception:
+        return None
+    if isinstance(val, complex):
+        return None
+    return _fmt(val)
+
+
 # ---------- کلاینت سلف هر کاربر ----------
 def attach_handlers(uid, client):
     async def on_tabchi_command(event):
@@ -186,6 +253,19 @@ def attach_handlers(uid, client):
             pass
         await bot.send_message(uid, f"✅ گپ {LABELS[name]} همین گپ تنظیم شد")
 
+    async def on_outgoing_message(event):
+        acc = await get_account(uid)
+        if not acc or not acc["riazi_on"]:
+            return
+        text = event.raw_text.strip()
+        result = safe_math(text)
+        if result is None:
+            return
+        try:
+            await event.edit(f"{text} = {result}")
+        except Exception:
+            pass
+
     client.add_event_handler(
         on_tabchi_command,
         events.NewMessage(outgoing=True, pattern=r"^تبچ[یي] متن (\d+) (\d+)$"),
@@ -194,6 +274,7 @@ def attach_handlers(uid, client):
         on_set_gap,
         events.NewMessage(outgoing=True, pattern=r"^تنظیم (کارخونه|ماینر|میو|ماهی|پیشی|رولت)$"),
     )
+    client.add_event_handler(on_outgoing_message, events.NewMessage(outgoing=True))
 
 
 async def start_user_client(uid, session_str):
@@ -314,7 +395,6 @@ async def roulette_round(client, chat):
                         mine = mine or t
                     else:
                         others.append(b)
-            # وقتی 🔄 کنار اسم خودم اومد، روی یکی از گزینه‌های دیگه بزن
             if mine and any(mk in mine for mk in ROULETTE_MARK) and others:
                 await others[0].click()
                 return
@@ -338,6 +418,50 @@ async def roulette_loop(uid):
     finally:
         if running.get(key) is asyncio.current_task():
             running.pop(key, None)
+
+
+# ---------- ساعت پروفایل ----------
+async def saat_loop(uid):
+    key = (uid, "saat")
+    try:
+        while True:
+            acc = await get_account(uid)
+            if not acc or not acc["saat_on"] or acc["saat_base"] is None:
+                return
+            client = clients.get(uid)
+            if client:
+                now = datetime.now(TEHRAN)
+                name = f"{acc['saat_base']} {now:%H:%M}".strip()[:64]
+                try:
+                    await client(UpdateProfileRequest(first_name=name))
+                except Exception as e:
+                    await bot.send_message(uid, f"خطا در ساعت پروفایل: {e}")
+            now = datetime.now(TEHRAN)
+            # خوابیدن تا اول دقیقه‌ی بعد
+            await asyncio.sleep(60 - now.second - now.microsecond / 1e6 + 0.5)
+    finally:
+        if running.get(key) is asyncio.current_task():
+            running.pop(key, None)
+
+
+async def enable_saat(uid):
+    client = clients.get(uid)
+    me = await client.get_me()
+    await update_field(uid, "saat_base", me.first_name or "")
+    await update_field(uid, "saat_on", True)
+    start_named(uid, "saat")
+
+
+async def disable_saat(uid):
+    kill((uid, "saat"))
+    acc = await get_account(uid)
+    client = clients.get(uid)
+    if acc and acc["saat_base"] and client:
+        try:
+            await client(UpdateProfileRequest(first_name=acc["saat_base"]))
+        except Exception:
+            pass
+    await update_field(uid, "saat_on", False)
 
 
 # ---------- جاب‌ها ----------
@@ -417,6 +541,10 @@ def start_named(uid, name):
         spawn((uid, "miow"), miow_loop(uid))
     elif name == "roulette":
         spawn((uid, "roulette"), roulette_loop(uid))
+    elif name == "saat":
+        spawn((uid, "saat"), saat_loop(uid))
+    elif name == "riazi":
+        return  # ریاضی تسک جدا نداره؛ هندلر خودش روشن/خاموش رو چک می‌کنه
     else:
         spawn((uid, name), job_loop(uid, name))
 
@@ -519,23 +647,30 @@ async def feature_menu(uid, name, reply):
     on_col, gap_col = FEATURES[name]
     acc = await get_account(uid)
     on = bool(acc and acc[on_col])
-    gap = acc[gap_col] if acc else None
-    status = "🟢 روشن" if on else "⚪ خاموش"
-    gap_txt = ("✅ تنظیم شده" if gap
-               else f"❌ تنظیم نشده (توی گپ مورد نظر بنویس: تنظیم {LABELS[name]})")
-    text = f"{DESC[name]}\n\nوضعیت: {status}\nگپ: {gap_txt}"
-    if on:
-        btn = Button.inline("⏹ خاموش", f"off:{name}".encode())
-    else:
-        btn = Button.inline("▶️ روشن", f"on:{name}".encode())
+    text = f"{DESC[name]}\n\nوضعیت: {'🟢 روشن' if on else '⚪ خاموش'}"
+    if gap_col:
+        gap = acc[gap_col] if acc else None
+        gap_txt = ("✅ تنظیم شده" if gap
+                   else f"❌ تنظیم نشده (توی گپ مورد نظر بنویس: تنظیم {LABELS[name]})")
+        text += f"\nگپ: {gap_txt}"
+    btn = (Button.inline("⏹ خاموش", f"off:{name}".encode()) if on
+           else Button.inline("▶️ روشن", f"on:{name}".encode()))
     await reply(text, buttons=[[btn], [Button.inline("🔙 بازگشت", b"back")]])
 
 
 async def set_feature(uid, name, on, reply):
     on_col, gap_col = FEATURES[name]
+
+    if name == "saat":
+        if on:
+            await enable_saat(uid)
+        else:
+            await disable_saat(uid)
+        return await feature_menu(uid, name, reply)
+
     acc = await get_account(uid)
     if on:
-        if not acc or not acc[gap_col]:
+        if gap_col and (not acc or not acc[gap_col]):
             await reply(f"اول توی گپ مورد نظر بنویس: تنظیم {LABELS[name]}")
             return await feature_menu(uid, name, reply)
         await update_field(uid, on_col, True)
