@@ -108,17 +108,17 @@ async def click_button(client, chat, sent_id, label):
     optional = label.startswith("?")
     key = label.lstrip("?")
     names = [clean(x) for x in key.split("|")]
-    last_texts = []
+    seen = []
     for _ in range(15):
         await asyncio.sleep(2)
         msgs = await client.get_messages(chat, limit=30)
-        msgs = [m for m in msgs if m.id > sent_id and m.buttons]
-        msgs = [m for m in msgs if m.reply_to_msg_id in (sent_id, None)]
-        msgs.sort(key=lambda m: m.reply_to_msg_id != sent_id)
+        # فقط پیام‌های جدیدتر از دستور ما که دکمه دارن، جدیدترین اول
+        msgs = sorted([m for m in msgs if m.id > sent_id and m.buttons],
+                      key=lambda m: m.id, reverse=True)
         for m in msgs:
-            last_texts = [repr(b.text) for row in m.buttons for b in row]
+            seen = [[repr(b.text) for b in row] for row in m.buttons]
             if key == "CONFIRM":
-                # تأیید = دکمه‌ی اول ردیفی که دکمه‌ی دومش ❌ (یا بدون متن) است
+                # تأیید = دکمه‌ی اول ردیفی که دکمه‌ی دومش ❌ است یا متن ندارد
                 for row in m.buttons:
                     if len(row) == 2 and (not row[1].text or any(c in row[1].text for c in CANCEL_CHARS)):
                         await row[0].click()
@@ -127,13 +127,13 @@ async def click_button(client, chat, sent_id, label):
             for exact in (True, False):
                 for row in m.buttons:
                     for btn in row:
-                        t = clean(btn.text)
+                        t = clean(btn.text or "")
                         if any((t == w) if exact else (w in t) for w in names):
                             await btn.click()
                             return
     if optional:
         return
-    raise RuntimeError(f"دکمه «{key}» پیدا نشد. دکمه‌های پیام: {last_texts}")
+    raise RuntimeError(f"دکمه «{key}» پیدا نشد. دکمه‌های آخرین پیام: {seen}")
 
 
 # ---------- جاب‌ها ----------
@@ -243,6 +243,21 @@ async def handle_login(event):
 @bot.on(events.NewMessage(pattern=r"^/start$"))
 async def start(event):
     await event.respond("یه گزینه انتخاب کن:", buttons=MENU)
+
+
+@bot.on(events.NewMessage(pattern=r"^/buttons$"))
+async def show_buttons(event):
+    uid = event.sender_id
+    client = clients.get(uid)
+    acc = await get_account(uid)
+    if not client or not acc or not acc["gap_id"]:
+        return await event.respond("اول سلف و آیدی گپ رو تنظیم کن")
+    msgs = await client.get_messages(acc["gap_id"], limit=10)
+    for m in msgs:
+        if m.buttons:
+            lines = [repr(b.text) for row in m.buttons for b in row]
+            return await event.respond("\n".join(lines)[:4000])
+    await event.respond("پیام با دکمه پیدا نشد")
 
 
 @bot.on(events.CallbackQuery)
