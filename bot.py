@@ -18,7 +18,7 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 DATABASE_URL = os.environ["DATABASE_URL"]
 fernet = Fernet(os.environ["ENCRYPTION_KEY"].encode())
 
-INTERVAL = 15 * 60          # کارخونه، ماینر، ماهی، پیشی، رولت
+INTERVAL = 15 * 60          # کارخونه، ماینر، ماهی، پیشی، رولت، یخچال
 MIOW_INTERVAL = 5 * 60      # میو
 MIN_TABCHI_INTERVAL = 30    # حداقل فاصله‌ی تبچی (ثانیه)
 TEHRAN = timezone(timedelta(hours=3, minutes=30))
@@ -55,6 +55,7 @@ FEATURES = {
     "mahi": ("mahi_on", "mahi_gap"),
     "pishi": ("pishi_on", "pishi_gap"),
     "roulette": ("roulette_on", "roulette_gap"),
+    "yakhchal": ("yakhchal_on", "yakhchal_gap"),
     "riazi": ("riazi_on", None),
     "saat": ("saat_on", None),
     "ping": ("ping_on", None),
@@ -63,12 +64,13 @@ FEATURES = {
 LABELS = {
     "karkhone": "کارخونه", "miner": "ماینر", "miow": "میو",
     "mahi": "ماهی", "pishi": "پیشی", "roulette": "رولت",
+    "yakhchal": "یخچال",
     "riazi": "ریاضی", "saat": "ساعت پروفایل", "ping": "پینگ",
     "translate": "ترجمه",
 }
 SET_NAMES = {
     "کارخونه": "karkhone", "ماینر": "miner", "میو": "miow",
-    "ماهی": "mahi", "پیشی": "pishi", "رولت": "roulette",
+    "ماهی": "mahi", "پیشی": "pishi", "رولت": "roulette", "یخچال": "yakhchal",
 }
 DESC = {
     "karkhone": "🏭 کارخونه: هر ۱۵ دقیقه پنل کارخونه رو باز می‌کنه، محصول انبار رو می‌فروشه و تولید رو شروع می‌کنه.",
@@ -77,6 +79,7 @@ DESC = {
     "mahi": "🐟 ماهی: هر ۱۵ دقیقه کلمه‌ی «ماهی» رو توی گپ تنظیم‌شده می‌فرسته و دکمه‌ی «بده پیشی بخوره» رو می‌زنه.",
     "pishi": "🐈 پیشی: هر ۱۵ دقیقه کلمه‌ی «پیشی» رو توی گپ تنظیم‌شده می‌فرسته و دکمه‌ی «برداشت میو پوینت ها» رو می‌زنه.",
     "roulette": "🎰 رولت میو: هر ۱۵ دقیقه «رولت میویی» رو می‌فرسته، «بازی جهانی» رو می‌زنه، صبر می‌کنه تا 🔄 کنار اسم خودش بیاد و بعد روی یکی از گزینه‌های دیگه کلیک می‌کنه.",
+    "yakhchal": "🧊 یخچال: هر ۱۵ دقیقه «یخچال میویی» رو می‌فرسته، همه‌ی گزینه‌های استیکری (به‌جز «ارتقاع سطح یخچال») رو یکی‌یکی می‌زنه، بعد «بپوخش» و ✅ رو تأیید می‌کنه.",
     "riazi": "🧮 ریاضی: هر عبارت ریاضی که خودت توی تلگرام می‌فرستی (مثل 2*2 یا (3+4)*5) همون‌جا ادیت می‌شه و جوابش کنارش نوشته می‌شه. فقط پیام‌های خودت قابل ادیت هستن.",
     "saat": "⏰ ساعت پروفایل: هر دقیقه ساعت تهران رو کنار اسم پروفایلت می‌ذاره (مثلاً 12:56). وقتی خاموشش کنی، اسم قبلی برمی‌گرده.",
     "ping": "🏓 پینگ: هر وقت خودت «پینگ» رو توی هر چتی بفرستی، همون پیام ادیت می‌شه و میشه «پینگ شما: ... ms».",
@@ -98,7 +101,7 @@ def main_menu():
         [Button.inline("🏭 کارخونه", b"karkhone"), Button.inline("⛏️ ماینر", b"miner")],
         [Button.inline("🐱 میو", b"miow"), Button.inline("📢 تبچی", b"tabchi")],
         [Button.inline("🐟 ماهی", b"mahi"), Button.inline("🐈 پیشی", b"pishi")],
-        [Button.inline("🎰 رولت میو", b"roulette")],
+        [Button.inline("🎰 رولت میو", b"roulette"), Button.inline("🧊 یخچال", b"yakhchal")],
         [Button.inline("🧮 ریاضی", b"riazi"), Button.inline("⏰ ساعت پروفایل", b"saat")],
         [Button.inline("🏓 پینگ", b"ping"), Button.inline("🌐 ترجمه", b"translate")],
     ]
@@ -122,6 +125,7 @@ async def init_db():
                 "mahi_on BOOLEAN NOT NULL DEFAULT FALSE", "mahi_gap BIGINT",
                 "pishi_on BOOLEAN NOT NULL DEFAULT FALSE", "pishi_gap BIGINT",
                 "roulette_on BOOLEAN NOT NULL DEFAULT FALSE", "roulette_gap BIGINT",
+                "yakhchal_on BOOLEAN NOT NULL DEFAULT FALSE", "yakhchal_gap BIGINT",
                 "riazi_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "saat_on BOOLEAN NOT NULL DEFAULT FALSE", "saat_base TEXT",
                 "ping_on BOOLEAN NOT NULL DEFAULT FALSE",
@@ -330,7 +334,7 @@ def attach_handlers(uid, client):
     )
     client.add_event_handler(
         on_set_gap,
-        events.NewMessage(outgoing=True, pattern=r"^تنظیم (کارخونه|ماینر|میو|ماهی|پیشی|رولت)$"),
+        events.NewMessage(outgoing=True, pattern=r"^تنظیم (کارخونه|ماینر|میو|ماهی|پیشی|رولت|یخچال)$"),
     )
     client.add_event_handler(on_ping, events.NewMessage(outgoing=True, pattern=r"^پینگ$"))
     client.add_event_handler(on_translate, events.NewMessage(outgoing=True, pattern=r"^ترجمه$"))
@@ -473,6 +477,62 @@ async def roulette_loop(uid):
             running.pop(key, None)
 
 
+# ---------- یخچال ----------
+async def fridge_round(client, chat):
+    sent = await client.send_message(chat, "یخچال میویی")
+    clicked = set()   # موقعیت (ردیف، ستون) گزینه‌هایی که زده شدن
+    for _ in range(80):
+        await asyncio.sleep(3)
+        msgs = await client.get_messages(chat, limit=30)
+        msgs = sorted([m for m in msgs if m.id > sent.id and m.buttons],
+                      key=lambda m: m.id, reverse=True)
+        if not msgs:
+            continue
+        m = msgs[0]
+        last = len(m.buttons) - 1   # آخرین ردیف دکمه‌ی بستنه
+        pick = None
+        for i, row in enumerate(m.buttons):
+            if i == last:
+                continue
+            for j, b in enumerate(row):
+                if visible(b.text):
+                    continue              # گزینه‌های با متن (ارتقاع، بپوخش) رو نمی‌زنه
+                if (i, j) in clicked:
+                    continue              # این گزینه قبلاً زده شده
+                pick = (i, j, b)
+                break
+            if pick:
+                break
+        if pick is None:
+            break                         # همه‌ی گزینه‌های استیکری زده شدن
+        i, j, b = pick
+        await b.click()
+        clicked.add((i, j))
+        await asyncio.sleep(2)            # صبر تا پنل بعد از کلیک تازه بشه
+    # بعد از همه‌ی گزینه‌ها: بپوخش و بعدش تأیید
+    await click_button(client, chat, sent.id, "بپوخش")
+    await click_button(client, chat, sent.id, "CONFIRM")
+
+
+async def yakhchal_loop(uid):
+    key = (uid, "yakhchal")
+    try:
+        while True:
+            acc = await get_account(uid)
+            if not acc or not acc["yakhchal_on"]:
+                return
+            client = clients.get(uid)
+            if client and acc["yakhchal_gap"]:
+                try:
+                    await fridge_round(client, acc["yakhchal_gap"])
+                except Exception:
+                    pass
+            await asyncio.sleep(INTERVAL)
+    finally:
+        if running.get(key) is asyncio.current_task():
+            running.pop(key, None)
+
+
 # ---------- ساعت پروفایل ----------
 async def saat_loop(uid):
     key = (uid, "saat")
@@ -597,6 +657,8 @@ def start_named(uid, name):
         spawn((uid, "miow"), miow_loop(uid))
     elif name == "roulette":
         spawn((uid, "roulette"), roulette_loop(uid))
+    elif name == "yakhchal":
+        spawn((uid, "yakhchal"), yakhchal_loop(uid))
     elif name == "saat":
         spawn((uid, "saat"), saat_loop(uid))
     elif name in ("riazi", "ping", "translate"):
@@ -695,7 +757,7 @@ async def handle_login(event):
     login_state.pop(uid, None)
     await save_session(uid, session_str)
     await start_user_client(uid, session_str)
-    await event.respond("✅ سلف فعال شد. حالا توی گپ مورد نظر بنویس: تنظیم کارخونه / ماینر / میو / ماهی / پیشی / رولت")
+    await event.respond("✅ سلف فعال شد. حالا توی گپ مورد نظر بنویس: تنظیم کارخونه / ماینر / میو / ماهی / پیشی / رولت / یخچال")
 
 
 # ---------- منوی هر بخش ----------
