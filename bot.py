@@ -25,17 +25,19 @@ TEHRAN = timezone(timedelta(hours=3, minutes=30))
 CANCEL_CHARS = ("❌", "✖", "✗", "×")
 ROULETTE_MARK = ("🔄", "🔁")
 STAR_POS = -1
+COINS = ["USDT", "TON", "BTC", "ETH", "SOL"]
 
 # "?" اول یعنی اختیاری؛ "|" یعنی یکی از این دکمه‌ها؛
 # "CONFIRM" یعنی ✅ کنار ❌؛ "STAR" یعنی دکمه‌ی ستاره (ایموجی پرمیوم، بی‌متن)
+# "COIN" یعنی ارزی که کاربر توی منوی ماینر انتخاب کرده
 JOBS = {
     "karkhone": ("کارخونه میویی", [
         ["انبار", "STAR", "فروش"],
         ["تولید", "تولیدی تکنولوژی پیشرفته", "?STAR", "?100%", "شروع"],
     ]),
     "miner": ("ماینر میویی", [
-        ["بازار ارز", "USDT", "100%", "CONFIRM"],
-        ["تبدیل توکن", "USDT", "100%", "CONFIRM"],
+        ["بازار ارز", "COIN", "100%", "CONFIRM"],
+        ["تبدیل توکن", "COIN", "100%", "CONFIRM"],
     ]),
     "mahi": ("ماهی", [
         ["بده پیشی بخوره"],
@@ -70,7 +72,7 @@ SET_NAMES = {
 }
 DESC = {
     "karkhone": "🏭 کارخونه: هر ۱۵ دقیقه پنل کارخونه رو باز می‌کنه، محصول انبار رو می‌فروشه و تولید رو شروع می‌کنه.",
-    "miner": "⛏️ ماینر: هر ۱۵ دقیقه ماینر رو باز می‌کنه، توکن رو به USDT تبدیل و توکن‌های بازار ارز رو می‌فروشه.",
+    "miner": "⛏️ ماینر: هر ۱۵ دقیقه ماینر رو باز می‌کنه، توکن رو به ارز انتخابی تبدیل و همون ارز رو توی بازار ارز می‌فروشه.",
     "miow": "🐱 میو: هر ۵ دقیقه کلمه‌ی «میو» رو توی گپ تنظیم‌شده می‌فرسته.",
     "mahi": "🐟 ماهی: هر ۱۵ دقیقه کلمه‌ی «ماهی» رو توی گپ تنظیم‌شده می‌فرسته و دکمه‌ی «بده پیشی بخوره» رو می‌زنه.",
     "pishi": "🐈 پیشی: هر ۱۵ دقیقه کلمه‌ی «پیشی» رو توی گپ تنظیم‌شده می‌فرسته و دکمه‌ی «برداشت میو پوینت ها» رو می‌زنه.",
@@ -123,7 +125,8 @@ async def init_db():
                 "riazi_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "saat_on BOOLEAN NOT NULL DEFAULT FALSE", "saat_base TEXT",
                 "ping_on BOOLEAN NOT NULL DEFAULT FALSE",
-                "translate_on BOOLEAN NOT NULL DEFAULT FALSE"):
+                "translate_on BOOLEAN NOT NULL DEFAULT FALSE",
+                "miner_coin TEXT NOT NULL DEFAULT 'USDT'"):
         await db.execute(f"ALTER TABLE accounts ADD COLUMN IF NOT EXISTS {col}")
     await db.execute("""
         CREATE TABLE IF NOT EXISTS tabchi_texts (
@@ -525,11 +528,14 @@ async def job_loop(uid, name):
             await asyncio.sleep(INTERVAL)
             continue
         gap = acc[gap_col]
+        coin = (acc["miner_coin"] if name == "miner" and acc["miner_coin"] else "USDT")
         async with locks.setdefault(uid, asyncio.Lock()):
             for stage in stages:
                 try:
                     sent = await client.send_message(gap, command)
                     for label in stage:
+                        if label == "COIN":
+                            label = coin
                         await click_button(client, gap, sent.id, label)
                 except Exception:
                     pass
@@ -703,9 +709,23 @@ async def feature_menu(uid, name, reply):
         gap_txt = ("✅ تنظیم شده" if gap
                    else f"❌ تنظیم نشده (توی گپ مورد نظر بنویس: تنظیم {LABELS[name]})")
         text += f"\nگپ: {gap_txt}"
+
     btn = (Button.inline("⏹ خاموش", f"off:{name}".encode()) if on
            else Button.inline("▶️ روشن", f"on:{name}".encode()))
-    await reply(text, buttons=[[btn], [Button.inline("🔙 بازگشت", b"back")]])
+    rows = [[btn]]
+
+    if name == "miner":
+        current = (acc["miner_coin"] if acc and acc["miner_coin"] else "USDT")
+        text += f"\nارز انتخابی: {current}"
+        coin_btns = [
+            Button.inline(("✅ " if c == current else "") + c, f"coin:{c}".encode())
+            for c in COINS
+        ]
+        rows.append(coin_btns[:3])
+        rows.append(coin_btns[3:])
+
+    rows.append([Button.inline("🔙 بازگشت", b"back")])
+    await reply(text, buttons=rows)
 
 
 async def set_feature(uid, name, on, reply):
@@ -813,6 +833,12 @@ async def on_button(event):
         await delete_tabchi(uid, idx)
         await event.respond(f"🗑 متن {idx} حذف شد")
         return await send_tabchi_menu(uid, event.respond)
+
+    if name.startswith("coin:"):
+        coin = name[5:]
+        if coin in COINS:
+            await update_field(uid, "miner_coin", coin)
+        return await feature_menu(uid, "miner", event.respond)
 
     if name.startswith(("on:", "off:")):
         action, feat = name.split(":", 1)
