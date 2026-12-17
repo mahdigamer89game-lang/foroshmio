@@ -26,10 +26,16 @@ CANCEL_CHARS = ("❌", "✖", "✗", "×")
 ROULETTE_MARK = ("🔄", "🔁")
 STAR_POS = -1
 COINS = ["USDT", "TON", "BTC", "ETH", "SOL"]
+MAHI_OPTIONS = {
+    "yakhchal": "بندازش تو یخچال",
+    "forosh": "فروش ماهی",
+    "pishi": "بده پیشی بخوره",
+}
 
 # "?" اول یعنی اختیاری؛ "|" یعنی یکی از این دکمه‌ها؛
 # "CONFIRM" یعنی ✅ کنار ❌؛ "STAR" یعنی دکمه‌ی ستاره (ایموجی پرمیوم، بی‌متن)
 # "COIN" یعنی ارزی که کاربر توی منوی ماینر انتخاب کرده
+# "MAHI" یعنی کاری که کاربر توی منوی ماهی انتخاب کرده
 JOBS = {
     "karkhone": ("کارخونه میویی", [
         ["انبار", "STAR", "فروش"],
@@ -40,7 +46,7 @@ JOBS = {
         ["تبدیل توکن", "COIN", "100%", "CONFIRM"],
     ]),
     "mahi": ("ماهی", [
-        ["بده پیشی بخوره"],
+        ["MAHI"],
     ]),
     "pishi": ("پیشی", [
         ["برداشت میو پوینت ها"],
@@ -71,19 +77,6 @@ LABELS = {
 SET_NAMES = {
     "کارخونه": "karkhone", "ماینر": "miner", "میو": "miow",
     "ماهی": "mahi", "پیشی": "pishi", "رولت": "roulette", "یخچال": "yakhchal",
-}
-DESC = {
-    "karkhone": "🏭 کارخونه: هر ۱۵ دقیقه پنل کارخونه رو باز می‌کنه، محصول انبار رو می‌فروشه و تولید رو شروع می‌کنه.",
-    "miner": "⛏️ ماینر: هر ۱۵ دقیقه ماینر رو باز می‌کنه، توکن رو به ارز انتخابی تبدیل و همون ارز رو توی بازار ارز می‌فروشه.",
-    "miow": "🐱 میو: هر ۵ دقیقه کلمه‌ی «میو» رو توی گپ تنظیم‌شده می‌فرسته.",
-    "mahi": "🐟 ماهی: هر ۱۵ دقیقه کلمه‌ی «ماهی» رو توی گپ تنظیم‌شده می‌فرسته و دکمه‌ی «بده پیشی بخوره» رو می‌زنه.",
-    "pishi": "🐈 پیشی: هر ۱۵ دقیقه کلمه‌ی «پیشی» رو توی گپ تنظیم‌شده می‌فرسته و دکمه‌ی «برداشت میو پوینت ها» رو می‌زنه.",
-    "roulette": "🎰 رولت میو: هر ۱۵ دقیقه «رولت میویی» رو می‌فرسته، «بازی جهانی» رو می‌زنه، صبر می‌کنه تا 🔄 کنار اسم خودش بیاد و بعد روی یکی از گزینه‌های دیگه کلیک می‌کنه.",
-    "yakhchal": "🧊 یخچال: هر ۱۵ دقیقه «یخچال میویی» رو می‌فرسته، همه‌ی گزینه‌های استیکری (به‌جز «ارتقاع سطح یخچال») رو یکی‌یکی می‌زنه، بعد «بپوخش» و ✅ رو تأیید می‌کنه.",
-    "riazi": "🧮 ریاضی: هر عبارت ریاضی که خودت توی تلگرام می‌فرستی (مثل 2*2 یا (3+4)*5) همون‌جا ادیت می‌شه و جوابش کنارش نوشته می‌شه. فقط پیام‌های خودت قابل ادیت هستن.",
-    "saat": "⏰ ساعت پروفایل: هر دقیقه ساعت تهران رو کنار اسم پروفایلت می‌ذاره (مثلاً 12:56). وقتی خاموشش کنی، اسم قبلی برمی‌گرده.",
-    "ping": "🏓 پینگ: هر وقت خودت «پینگ» رو توی هر چتی بفرستی، همون پیام ادیت می‌شه و میشه «پینگ شما: ... ms».",
-    "translate": "🌐 ترجمه: وقتی روی هر پیامی ریپلای کنی و خودت بنویسی «ترجمه»، متن اون پیام به فارسی ترجمه می‌شه و پیام خودت ادیت می‌شه به ترجمه‌ش.",
 }
 
 bot = TelegramClient(StringSession(), API_ID, API_HASH)
@@ -123,6 +116,7 @@ async def init_db():
     for col in ("miow_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "karkhone_gap BIGINT", "miner_gap BIGINT", "miow_gap BIGINT",
                 "mahi_on BOOLEAN NOT NULL DEFAULT FALSE", "mahi_gap BIGINT",
+                "mahi_mode TEXT NOT NULL DEFAULT 'pishi'",
                 "pishi_on BOOLEAN NOT NULL DEFAULT FALSE", "pishi_gap BIGINT",
                 "roulette_on BOOLEAN NOT NULL DEFAULT FALSE", "roulette_gap BIGINT",
                 "yakhchal_on BOOLEAN NOT NULL DEFAULT FALSE", "yakhchal_gap BIGINT",
@@ -589,6 +583,7 @@ async def job_loop(uid, name):
             continue
         gap = acc[gap_col]
         coin = (acc["miner_coin"] if name == "miner" and acc["miner_coin"] else "USDT")
+        mahi_label = MAHI_OPTIONS.get(acc["mahi_mode"] or "pishi", MAHI_OPTIONS["pishi"])
         async with locks.setdefault(uid, asyncio.Lock()):
             for stage in stages:
                 try:
@@ -596,6 +591,8 @@ async def job_loop(uid, name):
                     for label in stage:
                         if label == "COIN":
                             label = coin
+                        elif label == "MAHI":
+                            label = mahi_label
                         await click_button(client, gap, sent.id, label)
                 except Exception:
                     pass
@@ -765,12 +762,11 @@ async def feature_menu(uid, name, reply):
     on_col, gap_col = FEATURES[name]
     acc = await get_account(uid)
     on = bool(acc and acc[on_col])
-    text = f"{DESC[name]}\n\nوضعیت: {'🟢 روشن' if on else '⚪ خاموش'}"
+    text = f"{LABELS[name]}\n\nوضعیت: {'🟢 روشن' if on else '⚪ خاموش'}"
     if gap_col:
         gap = acc[gap_col] if acc else None
-        gap_txt = ("✅ تنظیم شده" if gap
-                   else f"❌ تنظیم نشده (توی گپ مورد نظر بنویس: تنظیم {LABELS[name]})")
-        text += f"\nگپ: {gap_txt}"
+        text += f"\nگپ: {'✅ تنظیم شده' if gap else '❌ تنظیم نشده'}"
+        text += f"\nبرای تنظیم گپ، توی گپ مورد نظر بنویس: تنظیم {LABELS[name]}"
 
     btn = (Button.inline("⏹ خاموش", f"off:{name}".encode()) if on
            else Button.inline("▶️ روشن", f"on:{name}".encode()))
@@ -785,6 +781,12 @@ async def feature_menu(uid, name, reply):
         ]
         rows.append(coin_btns[:3])
         rows.append(coin_btns[3:])
+
+    if name == "mahi":
+        current = (acc["mahi_mode"] if acc and acc["mahi_mode"] else "pishi")
+        text += f"\nکار انتخابی: {MAHI_OPTIONS[current]}"
+        for key, label in MAHI_OPTIONS.items():
+            rows.append([Button.inline(("✅ " if key == current else "") + label, f"mode:{key}".encode())])
 
     rows.append([Button.inline("🔙 بازگشت", b"back")])
     await reply(text, buttons=rows)
@@ -901,6 +903,12 @@ async def on_button(event):
         if coin in COINS:
             await update_field(uid, "miner_coin", coin)
         return await feature_menu(uid, "miner", event.respond)
+
+    if name.startswith("mode:"):
+        mode = name[5:]
+        if mode in MAHI_OPTIONS:
+            await update_field(uid, "mahi_mode", mode)
+        return await feature_menu(uid, "mahi", event.respond)
 
     if name.startswith(("on:", "off:")):
         action, feat = name.split(":", 1)
