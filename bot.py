@@ -379,23 +379,20 @@ def visible(text):
 
 
 async def click_button(client, chat, sent_id, label):
-    optional = label.startswith("?")
+    """دکمه رو پیدا و کلیک می‌کنه. اگه پیدا نشد، بدون پیام، False برمی‌گردونه."""
     key = label.lstrip("?")
     names = [clean(x) for x in key.split("|")]
-    seen = []
     for _ in range(25):
         await asyncio.sleep(2)
         msgs = await client.get_messages(chat, limit=30)
         msgs = sorted([m for m in msgs if m.id > sent_id and m.buttons],
                       key=lambda m: m.id, reverse=True)
         for m in msgs:
-            seen = [[repr(b.text) for b in row] for row in m.buttons]
-
             if key == "CONFIRM":
                 for row in m.buttons:
                     if len(row) == 2 and (not visible(row[1].text) or any(c in row[1].text for c in CANCEL_CHARS)):
                         await row[0].click()
-                        return
+                        return True
                 continue
 
             if key == "STAR":
@@ -404,12 +401,12 @@ async def click_button(client, chat, sent_id, label):
                          if len(r) >= 2 and all(not visible(b.text) for b in r)]
                 if multi:
                     await multi[0][STAR_POS].click()
-                    return
+                    return True
                 single = [r for i, r in enumerate(m.buttons)
                           if i != last and len(r) == 1 and not visible(r[0].text)]
                 if single:
                     await single[0][0].click()
-                    return
+                    return True
                 continue
 
             for btn_row in m.buttons:
@@ -417,10 +414,8 @@ async def click_button(client, chat, sent_id, label):
                     t = clean(visible(btn.text))
                     if t and any(w in t for w in names):
                         await btn.click()
-                        return
-    if optional:
-        return
-    raise RuntimeError(f"دکمه «{key}» پیدا نشد. دکمه‌های آخرین پیام: {seen}")
+                        return True
+    return False
 
 
 # ---------- رولت ----------
@@ -429,7 +424,6 @@ async def roulette_round(client, chat):
     await click_button(client, chat, sent.id, "بازی جهانی")
     me = await client.get_me()
     my_names = [clean(n) for n in (me.first_name, me.username) if n]
-    seen = []
     # حداکثر ۶ دقیقه صبر می‌کنه (هر ۱۰ ثانیه چک می‌کنه)
     for _ in range(36):
         await asyncio.sleep(10)
@@ -437,7 +431,6 @@ async def roulette_round(client, chat):
         msgs = sorted([m for m in msgs if m.id > sent.id and m.buttons],
                       key=lambda m: m.id, reverse=True)
         for m in msgs:
-            seen = [[repr(b.text) for b in row] for row in m.buttons]
             mine = None
             others = []
             for row in m.buttons:
@@ -455,7 +448,7 @@ async def roulette_round(client, chat):
             if mine and any(mk in mine for mk in ROULETTE_MARK) and others:
                 await others[0].click()
                 return
-    raise RuntimeError(f"🔄 کنار اسم اکانت نیومد یا گزینه‌ای پیدا نشد. دکمه‌های آخرین پیام: {seen}")
+    # اگه پیدا نشد، هیچ پیامی نمی‌فرسته
 
 
 async def roulette_loop(uid):
@@ -469,8 +462,8 @@ async def roulette_loop(uid):
             if client and acc["roulette_gap"]:
                 try:
                     await roulette_round(client, acc["roulette_gap"])
-                except Exception as e:
-                    await bot.send_message(uid, f"خطا در رولت میو: {e}")
+                except Exception:
+                    pass
             await asyncio.sleep(INTERVAL)
     finally:
         if running.get(key) is asyncio.current_task():
@@ -533,13 +526,13 @@ async def job_loop(uid, name):
             continue
         gap = acc[gap_col]
         async with locks.setdefault(uid, asyncio.Lock()):
-            for number, stage in enumerate(stages, 1):
+            for stage in stages:
                 try:
                     sent = await client.send_message(gap, command)
                     for label in stage:
                         await click_button(client, gap, sent.id, label)
-                except Exception as e:
-                    await bot.send_message(uid, f"خطا در {command}، مرحله {number}: {e}")
+                except Exception:
+                    pass
                 await asyncio.sleep(3)
         await asyncio.sleep(INTERVAL)
 
