@@ -18,7 +18,7 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 DATABASE_URL = os.environ["DATABASE_URL"]
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))   # آیدی عددی تلگرام خودت
 AI_API_KEY = os.environ.get("AI_API_KEY", "")     # کلید Gemini
-AI_MODEL = os.environ.get("AI_MODEL", "gemini-2.5-flash")
+AI_MODEL = os.environ.get("AI_MODEL", "gemini-3.5-flash-lite")
 fernet = Fernet(os.environ["ENCRYPTION_KEY"].encode())
 
 INTERVAL = 15 * 60          # کارخونه، ماینر، ماهی، پیشی، رولت، یخچال
@@ -82,13 +82,12 @@ SET_NAMES = {
     "کارخونه": "karkhone", "ماینر": "miner", "میو": "miow",
     "ماهی": "mahi", "پیشی": "pishi", "رولت": "roulette", "یخچال": "yakhchal",
 }
-# توضیح فقط برای بخش‌هایی که لازم دارن
+# توضیح فقط نحوه‌ی کار
 DESC = {
     "ai": (
         "🤖 هوش: هر وقت خودت توی هر چتی بنویسی «هوش» و بعدش سوالت، "
         "پیامت ادیت می‌شه و جواب سوالت جاش میاد.\n"
-        "مثال: هوش امروز هوا چطوره\n"
-        "جواب از Gemini میاد و برای استفاده باید کلید AI_API_KEY توی Render گذاشته باشی."
+        "مثال: هوش امروز هوا چطوره"
     ),
 }
 
@@ -317,6 +316,18 @@ async def ask_ai(question):
     return text
 
 
+async def safe_edit(client, event, text):
+    """ادیت پیام بدون Markdown. اگه ادیت نشد، جواب توی Saved Messages فرستاده می‌شه."""
+    text = text[:4000]
+    try:
+        await event.edit(text, parse_mode=None, link_preview=False)
+    except Exception:
+        try:
+            await client.send_message("me", text, parse_mode=None, link_preview=False)
+        except Exception:
+            pass
+
+
 # ---------- کلاینت سلف هر کاربر ----------
 def attach_handlers(uid, client):
     async def on_tabchi_command(event):
@@ -379,14 +390,15 @@ def attach_handlers(uid, client):
             return
         question = event.pattern_match.group(1).strip()
         try:
-            await event.edit("⏳ در حال فکر کردن...")
+            await event.edit("⏳ در حال فکر کردن...", parse_mode=None)
+        except Exception:
+            pass
+        try:
             answer = await ask_ai(question)
-            await event.edit(answer[:4000])
         except Exception as e:
-            try:
-                await event.edit(f"⚠️ {e}"[:4000])
-            except Exception:
-                pass
+            await safe_edit(client, event, f"⚠️ {e}")
+            return
+        await safe_edit(client, event, answer)
 
     client.add_event_handler(
         on_tabchi_command,
