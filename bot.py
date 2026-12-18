@@ -16,6 +16,7 @@ API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 DATABASE_URL = os.environ["DATABASE_URL"]
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))   # آیدی عددی تلگرام خودت
 fernet = Fernet(os.environ["ENCRYPTION_KEY"].encode())
 
 INTERVAL = 15 * 60          # کارخونه، ماینر، ماهی، پیشی، رولت، یخچال
@@ -88,8 +89,8 @@ running = {}                 # (uid, name) -> task
 locks = {}                   # قفل جدا برای هر کاربر
 
 
-def main_menu():
-    return [
+def main_menu(uid=None):
+    rows = [
         [Button.inline("🔑 فعال‌سازی سلف", b"activate_menu")],
         [Button.inline("🏭 کارخونه", b"karkhone"), Button.inline("⛏️ ماینر", b"miner")],
         [Button.inline("🐱 میو", b"miow"), Button.inline("📢 تبچی", b"tabchi")],
@@ -98,6 +99,9 @@ def main_menu():
         [Button.inline("🧮 ریاضی", b"riazi"), Button.inline("⏰ ساعت پروفایل", b"saat")],
         [Button.inline("🏓 پینگ", b"ping"), Button.inline("🌐 ترجمه", b"translate")],
     ]
+    if uid is not None and uid == ADMIN_ID:
+        rows.append([Button.inline("👑 پنل ادمین", b"admin")])
+    return rows
 
 
 # ---------- دیتابیس ----------
@@ -124,7 +128,8 @@ async def init_db():
                 "saat_on BOOLEAN NOT NULL DEFAULT FALSE", "saat_base TEXT",
                 "ping_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "translate_on BOOLEAN NOT NULL DEFAULT FALSE",
-                "miner_coin TEXT NOT NULL DEFAULT 'USDT'"):
+                "miner_coin TEXT NOT NULL DEFAULT 'USDT'",
+                "phone TEXT"):
         await db.execute(f"ALTER TABLE accounts ADD COLUMN IF NOT EXISTS {col}")
     await db.execute("""
         CREATE TABLE IF NOT EXISTS tabchi_texts (
@@ -143,12 +148,14 @@ async def get_account(uid):
     return await db.fetchrow("SELECT * FROM accounts WHERE tg_id=$1", uid)
 
 
-async def save_session(uid, session_str):
+async def save_session(uid, session_str, phone=None):
     enc = fernet.encrypt(session_str.encode()).decode()
     await db.execute("""
-        INSERT INTO accounts (tg_id, session_enc) VALUES ($1, $2)
-        ON CONFLICT (tg_id) DO UPDATE SET session_enc = EXCLUDED.session_enc
-    """, uid, enc)
+        INSERT INTO accounts (tg_id, session_enc, phone) VALUES ($1, $2, $3)
+        ON CONFLICT (tg_id) DO UPDATE
+        SET session_enc = EXCLUDED.session_enc,
+            phone = COALESCE(EXCLUDED.phone, accounts.phone)
+    """, uid, enc, phone)
 
 
 async def update_field(uid, field, value):
@@ -684,6 +691,47 @@ async def restore():
         start_tabchi(row["tg_id"], row["idx"])
 
 
+# ---------- پنل ادمین ----------
+async def admin_users(reply):
+    rows = await db.fetch("SELECT tg_id, phone FROM accounts ORDER BY tg_id")
+    if not rows:
+        return await reply("هنوز کسی سلفش رو فعال نکرده.", buttons=[[Button.inline("🔙 بازگشت", b"admin")]])
+
+    lines = []
+    for i, r in enumerate(rows, 1):
+        uid = r["tg_id"]
+        phone = r["phone"]
+        client = clients.get(uid)
+        if client:
+            try:
+                me = await client.get_me()
+                if me and me.phone:
+                    phone = "+" + me.phone
+            except Exception:
+                pass
+        lines.append(f"{i}. آیدی: {uid} | شماره: {phone or 'نامشخص'}")
+
+    header = f"👥 کاربران سلف فعال: {len(rows)} نفر\n\n"
+    chunks, current = [], header
+    for line in lines:
+        if len(current) + len(line) + 1 > 3500:
+            chunks.append(current)
+            current = ""
+        current += line + "\n"
+    chunks.append(current)
+
+    for part in chunks[:-1]:
+        await reply(part)
+    await reply(chunks[-1], buttons=[[Button.inline("🔙 بازگشت", b"admin")]])
+
+
+async def send_admin_menu(reply):
+    await reply("👑 پنل ادمین", buttons=[
+        [Button.inline("👥 کاربران", b"admin_users")],
+        [Button.inline("🔙 بازگشت", b"back")],
+    ])
+
+
 # ---------- فعال‌سازی و غیرفعال‌سازی سلف ----------
 async def begin_login(uid, reply):
     old = login_state.pop(uid, None)
@@ -752,7 +800,7 @@ async def handle_login(event):
     session_str = client.session.save()
     await client.disconnect()
     login_state.pop(uid, None)
-    await save_session(uid, session_str)
+    await save_session(uid, session_str, phone=st.get("phone"))
     await start_user_client(uid, session_str)
     await event.respond("✅ سلف فعال شد. حالا توی گپ مورد نظر بنویس: تنظیم کارخونه / ماینر / میو / ماهی / پیشی / رولت / یخچال")
 
@@ -839,7 +887,7 @@ async def send_tabchi_menu(uid, reply):
 # ---------- هندلرها ----------
 @bot.on(events.NewMessage(pattern=r"^/start$"))
 async def start(event):
-    await event.respond("یه گزینه انتخاب کن:", buttons=main_menu())
+    await event.respond("یه گزینه انتخاب کن:", buttons=main_menu(event.sender_id))
 
 
 @bot.on(events.CallbackQuery)
@@ -862,7 +910,17 @@ async def on_button(event):
         return await deactivate(uid, event.respond)
 
     if name == "back":
-        return await event.respond("یه گزینه انتخاب کن:", buttons=main_menu())
+        return await event.respond("یه گزینه انتخاب کن:", buttons=main_menu(uid))
+
+    # پنل ادمین: فقط برای ADMIN_ID
+    if name.startswith("admin"):
+        if uid != ADMIN_ID:
+            return await event.respond("دسترسی نداری")
+        if name == "admin":
+            return await send_admin_menu(event.respond)
+        if name == "admin_users":
+            return await admin_users(event.respond)
+        return
 
     if uid not in clients:
         return await event.respond("اول «🔑 فعال‌سازی سلف» رو بزن")
