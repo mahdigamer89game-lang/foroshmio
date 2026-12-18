@@ -24,6 +24,8 @@ fernet = Fernet(os.environ["ENCRYPTION_KEY"].encode())
 INTERVAL = 15 * 60          # کارخونه، ماینر، ماهی، پیشی، رولت، یخچال
 MIOW_INTERVAL = 5 * 60      # میو
 MIN_TABCHI_INTERVAL = 30    # حداقل فاصله‌ی تبچی (ثانیه)
+AI_HISTORY_SEND = 20        # تعداد پیام‌های قبلی که به هوش فرستاده می‌شه
+AI_HISTORY_KEEP = 60        # تعداد پیام‌های قبلی که توی دیتابیس نگه داشته می‌شه
 TEHRAN = timezone(timedelta(hours=3, minutes=30))
 CANCEL_CHARS = ("❌", "✖", "✗", "×")
 ROULETTE_MARK = ("🔄", "🔁")
@@ -86,7 +88,7 @@ SET_NAMES = {
 DESC = {
     "ai": (
         "🤖 هوش: هر وقت خودت توی هر چتی بنویسی «هوش» و بعدش سوالت، "
-        "پیامت ادیت می‌شه و جواب سوالت جاش میاد.\n"
+        "پیامت ادیت می‌شه و جواب سوالت جاش میاد. گفتگوهای قبلی‌ات رو هم یادش می‌مونه.\n"
         "مثال: هوش امروز هوا چطوره"
     ),
 }
@@ -96,6 +98,8 @@ db = None
 clients = {}                 # uid -> کلاینت سلف فعال
 login_state = {}             # uid -> وضعیت ورود
 waiting_tabchi_text = set()  # کاربرهایی که باید متن تبچی بفرستن
+support_wait = set()         # کاربرهایی که باید پیام پشتیبانی بفرستن
+admin_reply_wait = {}        # آیدی ادمین -> شماره‌ی تیکتی که داره بهش جواب می‌ده
 running = {}                 # (uid, name) -> task
 locks = {}                   # قفل جدا برای هر کاربر
 
@@ -109,7 +113,7 @@ def main_menu(uid=None):
         [Button.inline("🎰 رولت میو", b"roulette"), Button.inline("🧊 یخچال", b"yakhchal")],
         [Button.inline("🧮 ریاضی", b"riazi"), Button.inline("⏰ ساعت پروفایل", b"saat")],
         [Button.inline("🏓 پینگ", b"ping"), Button.inline("🌐 ترجمه", b"translate")],
-        [Button.inline("🤖 هوش", b"ai")],
+        [Button.inline("🤖 هوش", b"ai"), Button.inline("🆘 پشتیبانی", b"support")],
     ]
     if uid is not None and uid == ADMIN_ID:
         rows.append([Button.inline("👑 پنل ادمین", b"admin")])
@@ -155,6 +159,25 @@ async def init_db():
             PRIMARY KEY (tg_id, idx)
         )
     """)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS ai_history (
+            id SERIAL PRIMARY KEY,
+            tg_id BIGINT NOT NULL,
+            role TEXT NOT NULL,
+            text TEXT NOT NULL,
+            created TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+    """)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS support_tickets (
+            id SERIAL PRIMARY KEY,
+            tg_id BIGINT NOT NULL,
+            username TEXT,
+            text TEXT NOT NULL,
+            answered BOOLEAN NOT NULL DEFAULT FALSE,
+            created TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+    """)
 
 
 async def get_account(uid):
@@ -179,6 +202,7 @@ async def update_field(uid, field, value):
 async def delete_account(uid):
     await db.execute("DELETE FROM accounts WHERE tg_id=$1", uid)
     await db.execute("DELETE FROM tabchi_texts WHERE tg_id=$1", uid)
+    await db.execute("DELETE FROM ai_history WHERE tg_id=$1", uid)
 
 
 async def get_tabchi(uid, idx):
@@ -206,6 +230,39 @@ async def set_tabchi(uid, idx, **fields):
 
 async def delete_tabchi(uid, idx):
     await db.execute("DELETE FROM tabchi_texts WHERE tg_id=$1 AND idx=$2", uid, idx)
+
+
+# ---------- حافظه‌ی هوش ----------
+async def get_ai_history(uid):
+    rows = await db.fetch(
+        "SELECT role, text FROM ai_history WHERE tg_id=$1 ORDER BY id DESC LIMIT $2",
+        uid, AI_HISTORY_SEND)
+    return [{"role": r["role"], "parts": [{"text": r["text"]}]} for r in reversed(rows)]
+
+
+async def add_ai_history(uid, role, text):
+    await db.execute("INSERT INTO ai_history (tg_id, role, text) VALUES ($1, $2, $3)", uid, role, text)
+    await db.execute("""
+        DELETE FROM ai_history WHERE tg_id=$1 AND id NOT IN (
+            SELECT id FROM ai_history WHERE tg_id=$1 ORDER BY id DESC LIMIT $2
+        )
+    """, uid, AI_HISTORY_KEEP)
+
+
+# ---------- پشتیبانی ----------
+async def add_ticket(uid, username, text):
+    row = await db.fetchrow(
+        "INSERT INTO support_tickets (tg_id, username, text) VALUES ($1, $2, $3) RETURNING id",
+        uid, username, text)
+    return row["id"]
+
+
+async def get_ticket(tid):
+    return await db.fetchrow("SELECT * FROM support_tickets WHERE id=$1", tid)
+
+
+async def mark_ticket_answered(tid):
+    await db.execute("UPDATE support_tickets SET answered=TRUE WHERE id=$1", tid)
 
 
 def decrypt(s):
@@ -287,11 +344,18 @@ async def translate_to_fa(text):
 
 
 # ---------- هوش (Gemini) ----------
-async def ask_ai(question):
+async def ask_ai(uid, question):
     if not AI_API_KEY:
         raise RuntimeError("متغیر AI_API_KEY توی Render تنظیم نشده")
+    history = await get_ai_history(uid)
+    contents = history + [{"role": "user", "parts": [{"text": question}]}]
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{AI_MODEL}:generateContent"
-    body = {"contents": [{"parts": [{"text": "به فارسی و کوتاه جواب بده:\n" + question}]}]}
+    body = {
+        "systemInstruction": {
+            "parts": [{"text": "به فارسی جواب بده. اگر کاربر به گفته‌های قبلی اشاره کرد، از تاریخچه‌ی گفتگو استفاده کن."}]
+        },
+        "contents": contents,
+    }
     headers = {"x-goog-api-key": AI_API_KEY, "Content-Type": "application/json"}
     timeout = aiohttp.ClientTimeout(total=30)
     async with aiohttp.ClientSession(timeout=timeout) as s:
@@ -313,6 +377,10 @@ async def ask_ai(question):
     text = "".join(p.get("text", "") for p in parts).strip()
     if not text:
         raise RuntimeError(f"جواب خالی بود (دلیل: {cand.get('finishReason', 'نامشخص')})")
+
+    # فقط وقتی جواب موفق بود، توی حافظه ذخیره می‌شه
+    await add_ai_history(uid, "user", question)
+    await add_ai_history(uid, "model", text)
     return text
 
 
@@ -394,7 +462,7 @@ def attach_handlers(uid, client):
         except Exception:
             pass
         try:
-            answer = await ask_ai(question)
+            answer = await ask_ai(uid, question)
         except Exception as e:
             await safe_edit(client, event, f"⚠️ {e}")
             return
@@ -987,6 +1055,19 @@ async def on_button(event):
     if name == "back":
         return await event.respond("یه گزینه انتخاب کن:", buttons=main_menu(uid))
 
+    # پشتیبانی: برای همه‌ی کاربرها
+    if name == "support":
+        support_wait.add(uid)
+        return await event.respond("شما در حال ارسال پیام به پشتیبانی هستید، متن خود را ارسال کنید")
+
+    # دکمه‌ی پاسخ تیکت: فقط برای ادمین
+    if name.startswith("sup_reply:"):
+        if uid != ADMIN_ID:
+            return await event.respond("دسترسی نداری")
+        tid = int(name.split(":", 1)[1])
+        admin_reply_wait[uid] = tid
+        return await event.respond(f"پاسخت به پیام پشتیبانی #{tid} رو بنویس:")
+
     # پنل ادمین: فقط برای ADMIN_ID
     if name.startswith("admin"):
         if uid != ADMIN_ID:
@@ -1062,6 +1143,19 @@ async def on_message(event):
     if text.startswith("/"):
         return
 
+    # ادمین داره به یه تیکت جواب می‌ده
+    if uid == ADMIN_ID and uid in admin_reply_wait:
+        tid = admin_reply_wait.pop(uid)
+        ticket = await get_ticket(tid)
+        if not ticket:
+            return await event.respond("این تیکت پیدا نشد")
+        try:
+            await bot.send_message(ticket["tg_id"], f"💬 پاسخ پشتیبانی:\n{event.raw_text}", parse_mode=None)
+        except Exception as e:
+            return await event.respond(f"ارسال نشد: {e}")
+        await mark_ticket_answered(tid)
+        return await event.respond(f"✅ پاسخ برای کاربر {ticket['tg_id']} ارسال شد")
+
     if uid in login_state:
         return await handle_login(event)
 
@@ -1075,6 +1169,26 @@ async def on_message(event):
             f"(عدد آخر = فاصله به ثانیه)"
         )
         return await send_tabchi_menu(uid, event.respond)
+
+    if uid in support_wait:
+        support_wait.discard(uid)
+        sender = await event.get_sender()
+        username = getattr(sender, "username", None)
+        tid = await add_ticket(uid, username, event.raw_text)
+        if ADMIN_ID:
+            try:
+                await bot.send_message(
+                    ADMIN_ID,
+                    f"📩 پیام پشتیبانی #{tid}\n"
+                    f"آیدی عددی: {uid}\n"
+                    f"آیدی: @{username or 'ندارد'}\n\n"
+                    f"{event.raw_text}",
+                    buttons=[[Button.inline("✍️ پاسخ", f"sup_reply:{tid}".encode())]],
+                    parse_mode=None,
+                )
+            except Exception:
+                pass
+        return await event.respond("✅ پیامت به پشتیبانی ارسال شد")
 
 
 # ---------- اجرا ----------
