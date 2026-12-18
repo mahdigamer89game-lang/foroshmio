@@ -146,7 +146,8 @@ async def init_db():
                 "translate_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "ai_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "miner_coin TEXT NOT NULL DEFAULT 'USDT'",
-                "phone TEXT"):
+                "phone TEXT",
+                "username TEXT"):
         await db.execute(f"ALTER TABLE accounts ADD COLUMN IF NOT EXISTS {col}")
     await db.execute("""
         CREATE TABLE IF NOT EXISTS tabchi_texts (
@@ -192,6 +193,26 @@ async def save_session(uid, session_str, phone=None):
         SET session_enc = EXCLUDED.session_enc,
             phone = COALESCE(EXCLUDED.phone, accounts.phone)
     """, uid, enc, phone)
+
+
+async def save_profile(uid, phone, username):
+    await db.execute("""
+        UPDATE accounts
+        SET phone = COALESCE($2, phone), username = $3
+        WHERE tg_id = $1
+    """, uid, phone, username)
+
+
+async def refresh_profile(uid, client):
+    """شماره و یوزرنیم واقعی اکانت سلف رو از تلگرام می‌خونه و توی دیتابیس ذخیره می‌کنه."""
+    try:
+        me = await client.get_me()
+        phone = ("+" + me.phone) if me and me.phone else None
+        username = me.username if me else None
+        await save_profile(uid, phone, username)
+        return phone, username
+    except Exception:
+        return None, None
 
 
 async def update_field(uid, field, value):
@@ -494,6 +515,7 @@ async def start_user_client(uid, session_str):
     attach_handlers(uid, client)
     await client.get_dialogs()
     clients[uid] = client
+    await refresh_profile(uid, client)
     return client
 
 
@@ -833,7 +855,7 @@ async def restore():
 
 # ---------- پنل ادمین ----------
 async def admin_users(reply):
-    rows = await db.fetch("SELECT tg_id, phone FROM accounts ORDER BY tg_id")
+    rows = await db.fetch("SELECT tg_id, phone, username FROM accounts ORDER BY tg_id")
     if not rows:
         return await reply("هنوز کسی سلفش رو فعال نکرده.", buttons=[[Button.inline("🔙 بازگشت", b"admin")]])
 
@@ -841,15 +863,14 @@ async def admin_users(reply):
     for i, r in enumerate(rows, 1):
         uid = r["tg_id"]
         phone = r["phone"]
+        username = r["username"]
         client = clients.get(uid)
         if client:
-            try:
-                me = await client.get_me()
-                if me and me.phone:
-                    phone = "+" + me.phone
-            except Exception:
-                pass
-        lines.append(f"{i}. آیدی: {uid} | شماره: {phone or 'نامشخص'}")
+            live_phone, live_username = await refresh_profile(uid, client)
+            phone = live_phone or phone
+            username = live_username or username
+        uname = f"@{username}" if username else "ندارد"
+        lines.append(f"{i}. آیدی عددی: {uid} | آیدی: {uname} | شماره: {phone or 'نامشخص'}")
 
     header = f"👥 کاربران سلف فعال: {len(rows)} نفر\n\n"
     chunks, current = [], header
