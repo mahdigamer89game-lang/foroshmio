@@ -17,6 +17,8 @@ API_HASH = os.environ["API_HASH"]
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 DATABASE_URL = os.environ["DATABASE_URL"]
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))   # آیدی عددی تلگرام خودت
+AI_API_KEY = os.environ.get("AI_API_KEY", "")     # کلید Gemini
+AI_MODEL = os.environ.get("AI_MODEL", "gemini-2.0-flash")
 fernet = Fernet(os.environ["ENCRYPTION_KEY"].encode())
 
 INTERVAL = 15 * 60          # کارخونه، ماینر، ماهی، پیشی، رولت، یخچال
@@ -67,17 +69,27 @@ FEATURES = {
     "saat": ("saat_on", None),
     "ping": ("ping_on", None),
     "translate": ("translate_on", None),
+    "ai": ("ai_on", None),
 }
 LABELS = {
     "karkhone": "کارخونه", "miner": "ماینر", "miow": "میو",
     "mahi": "ماهی", "pishi": "پیشی", "roulette": "رولت",
     "yakhchal": "یخچال",
     "riazi": "ریاضی", "saat": "ساعت پروفایل", "ping": "پینگ",
-    "translate": "ترجمه",
+    "translate": "ترجمه", "ai": "هوش",
 }
 SET_NAMES = {
     "کارخونه": "karkhone", "ماینر": "miner", "میو": "miow",
     "ماهی": "mahi", "پیشی": "pishi", "رولت": "roulette", "یخچال": "yakhchal",
+}
+# توضیح فقط برای بخش‌هایی که لازم دارن
+DESC = {
+    "ai": (
+        "🤖 هوش: هر وقت خودت توی هر چتی بنویسی «هوش» و بعدش سوالت، "
+        "پیامت ادیت می‌شه و جواب سوالت جاش میاد.\n"
+        "مثال: هوش امروز هوا چطوره\n"
+        "جواب از Gemini میاد و برای استفاده باید کلید AI_API_KEY توی Render گذاشته باشی."
+    ),
 }
 
 bot = TelegramClient(StringSession(), API_ID, API_HASH)
@@ -98,6 +110,7 @@ def main_menu(uid=None):
         [Button.inline("🎰 رولت میو", b"roulette"), Button.inline("🧊 یخچال", b"yakhchal")],
         [Button.inline("🧮 ریاضی", b"riazi"), Button.inline("⏰ ساعت پروفایل", b"saat")],
         [Button.inline("🏓 پینگ", b"ping"), Button.inline("🌐 ترجمه", b"translate")],
+        [Button.inline("🤖 هوش", b"ai")],
     ]
     if uid is not None and uid == ADMIN_ID:
         rows.append([Button.inline("👑 پنل ادمین", b"admin")])
@@ -128,6 +141,7 @@ async def init_db():
                 "saat_on BOOLEAN NOT NULL DEFAULT FALSE", "saat_base TEXT",
                 "ping_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "translate_on BOOLEAN NOT NULL DEFAULT FALSE",
+                "ai_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "miner_coin TEXT NOT NULL DEFAULT 'USDT'",
                 "phone TEXT"):
         await db.execute(f"ALTER TABLE accounts ADD COLUMN IF NOT EXISTS {col}")
@@ -273,6 +287,20 @@ async def translate_to_fa(text):
     return result[:4000]
 
 
+# ---------- هوش (Gemini) ----------
+async def ask_ai(question):
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{AI_MODEL}:generateContent"
+    body = {"contents": [{"parts": [{"text": "به فارسی و کوتاه جواب بده:\n" + question}]}]}
+    timeout = aiohttp.ClientTimeout(total=30)
+    async with aiohttp.ClientSession(timeout=timeout) as s:
+        async with s.post(url, params={"key": AI_API_KEY}, json=body) as r:
+            data = await r.json(content_type=None)
+    try:
+        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+    except Exception:
+        raise RuntimeError("جوابی از هوش نیومد")
+
+
 # ---------- کلاینت سلف هر کاربر ----------
 def attach_handlers(uid, client):
     async def on_tabchi_command(event):
@@ -329,6 +357,23 @@ def attach_handlers(uid, client):
         except Exception:
             pass
 
+    async def on_ai(event):
+        if not AI_API_KEY:
+            return
+        acc = await get_account(uid)
+        if not acc or not acc["ai_on"]:
+            return
+        question = event.pattern_match.group(1).strip()
+        try:
+            await event.edit("⏳ در حال فکر کردن...")
+            answer = await ask_ai(question)
+            await event.edit(answer[:4000])
+        except Exception as e:
+            try:
+                await event.edit(f"خطا در هوش: {e}")
+            except Exception:
+                pass
+
     client.add_event_handler(
         on_tabchi_command,
         events.NewMessage(outgoing=True, pattern=r"^تبچ[یي] متن (\d+) (\d+)$"),
@@ -339,6 +384,7 @@ def attach_handlers(uid, client):
     )
     client.add_event_handler(on_ping, events.NewMessage(outgoing=True, pattern=r"^پینگ$"))
     client.add_event_handler(on_translate, events.NewMessage(outgoing=True, pattern=r"^ترجمه$"))
+    client.add_event_handler(on_ai, events.NewMessage(outgoing=True, pattern=r"^هوش (.+)$"))
     client.add_event_handler(on_outgoing_message, events.NewMessage(outgoing=True))
 
 
@@ -665,7 +711,7 @@ def start_named(uid, name):
         spawn((uid, "yakhchal"), yakhchal_loop(uid))
     elif name == "saat":
         spawn((uid, "saat"), saat_loop(uid))
-    elif name in ("riazi", "ping", "translate"):
+    elif name in ("riazi", "ping", "translate", "ai"):
         return  # این‌ها تسک جدا ندارن؛ هندلر خودشون روشن/خاموش رو چک می‌کنه
     else:
         spawn((uid, name), job_loop(uid, name))
@@ -810,7 +856,10 @@ async def feature_menu(uid, name, reply):
     on_col, gap_col = FEATURES[name]
     acc = await get_account(uid)
     on = bool(acc and acc[on_col])
-    text = f"{LABELS[name]}\n\nوضعیت: {'🟢 روشن' if on else '⚪ خاموش'}"
+    text = f"{LABELS[name]}\n\n"
+    if name in DESC:
+        text += DESC[name] + "\n\n"
+    text += f"وضعیت: {'🟢 روشن' if on else '⚪ خاموش'}"
     if gap_col:
         gap = acc[gap_col] if acc else None
         text += f"\nگپ: {'✅ تنظیم شده' if gap else '❌ تنظیم نشده'}"
