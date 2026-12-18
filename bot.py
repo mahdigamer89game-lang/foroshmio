@@ -215,6 +215,29 @@ async def refresh_profile(uid, client):
         return None, None
 
 
+async def fetch_profile_from_session(uid, session_enc):
+    """اگه کلاینت زنده نیست، با سشن ذخیره‌شده وصل می‌شه و شماره و یوزرنیم رو می‌گیره."""
+    client = TelegramClient(StringSession(decrypt(session_enc)), API_ID, API_HASH)
+    try:
+        await asyncio.wait_for(client.connect(), timeout=15)
+        if not await client.is_user_authorized():
+            return None, None, "سشن منقضی شده، اکانت باید دوباره فعال بشه"
+        me = await client.get_me()
+        phone = ("+" + me.phone) if me and me.phone else None
+        username = me.username if me else None
+        await save_profile(uid, phone, username)
+        if not phone:
+            return None, username, "تلگرام شماره‌ی این اکانت رو برنگردوند"
+        return phone, username, None
+    except Exception as e:
+        return None, None, f"اتصال ناموفق: {str(e)[:80]}"
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+
+
 async def update_field(uid, field, value):
     # field فقط از لیست داخلی کد می‌آید، نه از کاربر
     await db.execute(f"UPDATE accounts SET {field}=$2 WHERE tg_id=$1", uid, value)
@@ -855,7 +878,7 @@ async def restore():
 
 # ---------- پنل ادمین ----------
 async def admin_users(reply):
-    rows = await db.fetch("SELECT tg_id, phone, username FROM accounts ORDER BY tg_id")
+    rows = await db.fetch("SELECT tg_id, phone, username, session_enc FROM accounts ORDER BY tg_id")
     if not rows:
         return await reply("هنوز کسی سلفش رو فعال نکرده.", buttons=[[Button.inline("🔙 بازگشت", b"admin")]])
 
@@ -864,13 +887,26 @@ async def admin_users(reply):
         uid = r["tg_id"]
         phone = r["phone"]
         username = r["username"]
+        reason = None
+
         client = clients.get(uid)
         if client:
             live_phone, live_username = await refresh_profile(uid, client)
             phone = live_phone or phone
             username = live_username or username
+
+        # اگه کلاینت زنده نبود یا شماره نداشت، مستقیم با سشن ذخیره‌شده امتحان می‌کنه
+        if not phone:
+            f_phone, f_username, reason = await fetch_profile_from_session(uid, r["session_enc"])
+            phone = f_phone or phone
+            username = f_username or username
+
         uname = f"@{username}" if username else "ندارد"
-        lines.append(f"{i}. آیدی عددی: {uid} | آیدی: {uname} | شماره: {phone or 'نامشخص'}")
+        if phone:
+            phone_txt = phone
+        else:
+            phone_txt = "نامشخص" + (f" ({reason})" if reason else "")
+        lines.append(f"{i}. آیدی عددی: {uid} | آیدی: {uname} | شماره: {phone_txt}")
 
     header = f"👥 کاربران سلف فعال: {len(rows)} نفر\n\n"
     chunks, current = [], header
