@@ -18,7 +18,7 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 DATABASE_URL = os.environ["DATABASE_URL"]
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))   # آیدی عددی تلگرام خودت
 AI_API_KEY = os.environ.get("AI_API_KEY", "")     # کلید Gemini
-AI_MODEL = os.environ.get("AI_MODEL", "gemini-2.0-flash")
+AI_MODEL = os.environ.get("AI_MODEL", "gemini-2.5-flash")
 fernet = Fernet(os.environ["ENCRYPTION_KEY"].encode())
 
 INTERVAL = 15 * 60          # کارخونه، ماینر، ماهی، پیشی، رولت، یخچال
@@ -289,16 +289,32 @@ async def translate_to_fa(text):
 
 # ---------- هوش (Gemini) ----------
 async def ask_ai(question):
+    if not AI_API_KEY:
+        raise RuntimeError("متغیر AI_API_KEY توی Render تنظیم نشده")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{AI_MODEL}:generateContent"
     body = {"contents": [{"parts": [{"text": "به فارسی و کوتاه جواب بده:\n" + question}]}]}
+    headers = {"x-goog-api-key": AI_API_KEY, "Content-Type": "application/json"}
     timeout = aiohttp.ClientTimeout(total=30)
     async with aiohttp.ClientSession(timeout=timeout) as s:
-        async with s.post(url, params={"key": AI_API_KEY}, json=body) as r:
+        async with s.post(url, headers=headers, json=body) as r:
+            status = r.status
             data = await r.json(content_type=None)
-    try:
-        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
-    except Exception:
-        raise RuntimeError("جوابی از هوش نیومد")
+
+    if status != 200:
+        err = (data or {}).get("error", {}).get("message", str(data))
+        raise RuntimeError(f"Gemini خطا داد ({status}): {err}")
+
+    candidates = (data or {}).get("candidates") or []
+    if not candidates:
+        block = (data or {}).get("promptFeedback", {}).get("blockReason", "نامشخص")
+        raise RuntimeError(f"Gemini جوابی نداد (دلیل: {block})")
+
+    cand = candidates[0]
+    parts = cand.get("content", {}).get("parts", [])
+    text = "".join(p.get("text", "") for p in parts).strip()
+    if not text:
+        raise RuntimeError(f"جواب خالی بود (دلیل: {cand.get('finishReason', 'نامشخص')})")
+    return text
 
 
 # ---------- کلاینت سلف هر کاربر ----------
@@ -358,8 +374,6 @@ def attach_handlers(uid, client):
             pass
 
     async def on_ai(event):
-        if not AI_API_KEY:
-            return
         acc = await get_account(uid)
         if not acc or not acc["ai_on"]:
             return
@@ -370,7 +384,7 @@ def attach_handlers(uid, client):
             await event.edit(answer[:4000])
         except Exception as e:
             try:
-                await event.edit(f"خطا در هوش: {e}")
+                await event.edit(f"⚠️ {e}"[:4000])
             except Exception:
                 pass
 
