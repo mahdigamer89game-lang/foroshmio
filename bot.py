@@ -26,6 +26,7 @@ MIOW_INTERVAL = 5 * 60      # میو
 MIN_TABCHI_INTERVAL = 30    # حداقل فاصله‌ی تبچی (ثانیه)
 AI_HISTORY_SEND = 20        # تعداد پیام‌های قبلی که به هوش فرستاده می‌شه
 AI_HISTORY_KEEP = 60        # تعداد پیام‌های قبلی که توی دیتابیس نگه داشته می‌شه
+SEC_CACHE_LIMIT = 3000      # حداکثر تعداد پیام خصوصی که برای امنیت چت نگه داشته می‌شه
 TEHRAN = timezone(timedelta(hours=3, minutes=30))
 CANCEL_CHARS = ("❌", "✖", "✗", "×")
 ROULETTE_MARK = ("🔄", "🔁")
@@ -65,6 +66,7 @@ FEATURES = {
     "miow": ("miow_on", "miow_gap"),
     "mahi": ("mahi_on", "mahi_gap"),
     "pishi": ("pishi_on", "pishi_gap"),
+    "pishi_street": ("pishi_street_on", "pishi_street_gap"),
     "roulette": ("roulette_on", "roulette_gap"),
     "yakhchal": ("yakhchal_on", "yakhchal_gap"),
     "riazi": ("riazi_on", None),
@@ -72,17 +74,19 @@ FEATURES = {
     "ping": ("ping_on", None),
     "translate": ("translate_on", None),
     "ai": ("ai_on", None),
+    "security": ("security_on", None),
 }
 LABELS = {
     "karkhone": "کارخونه", "miner": "ماینر", "miow": "میو",
-    "mahi": "ماهی", "pishi": "پیشی", "roulette": "رولت",
-    "yakhchal": "یخچال",
+    "mahi": "ماهی", "pishi": "پیشی", "pishi_street": "پیشی خیابونی",
+    "roulette": "رولت", "yakhchal": "یخچال",
     "riazi": "ریاضی", "saat": "ساعت پروفایل", "ping": "پینگ",
-    "translate": "ترجمه", "ai": "هوش",
+    "translate": "ترجمه", "ai": "هوش", "security": "امنیت چت",
 }
 SET_NAMES = {
     "کارخونه": "karkhone", "ماینر": "miner", "میو": "miow",
-    "ماهی": "mahi", "پیشی": "pishi", "رولت": "roulette", "یخچال": "yakhchal",
+    "ماهی": "mahi", "پیشی": "pishi", "پیشی خیابونی": "pishi_street",
+    "رولت": "roulette", "یخچال": "yakhchal",
 }
 # توضیح فقط نحوه‌ی کار
 DESC = {
@@ -90,6 +94,15 @@ DESC = {
         "🤖 هوش: هر وقت خودت توی هر چتی بنویسی «هوش» و بعدش سوالت، "
         "پیامت ادیت می‌شه و جواب سوالت جاش میاد. گفتگوهای قبلی‌ات رو هم یادش می‌مونه.\n"
         "مثال: هوش امروز هوا چطوره"
+    ),
+    "pishi_street": (
+        "🐾 پیشی خیابونی: وقتی توی گپ تنظیم‌شده پیامی با «پیشی خیابونی» و دکمه‌ی «نجات» بیاد، "
+        "سلف خودش دکمه‌ی نجات رو می‌زنه."
+    ),
+    "security": (
+        "🛡 امنیت چت: هر پیام خصوصی‌ای که طرف مقابل ادیت یا پاک کنه، "
+        "نسخه‌ی قبلی‌اش توی Saved Messages خودت ذخیره می‌شه. "
+        "فقط پیام‌هایی که بعد از روشن کردن این بخش رسیدن محافظت می‌شن."
     ),
 }
 
@@ -102,6 +115,7 @@ support_wait = set()         # کاربرهایی که باید پیام پشت�
 admin_reply_wait = {}        # آیدی ادمین -> شماره‌ی تیکتی که داره بهش جواب می‌ده
 running = {}                 # (uid, name) -> task
 locks = {}                   # قفل جدا برای هر کاربر
+SEC_CACHE = {}               # (uid, message_id) -> {who, sid, text} برای امنیت چت
 
 
 def main_menu(uid=None):
@@ -110,10 +124,11 @@ def main_menu(uid=None):
         [Button.inline("🏭 کارخونه", b"karkhone"), Button.inline("⛏️ ماینر", b"miner")],
         [Button.inline("🐱 میو", b"miow"), Button.inline("📢 تبچی", b"tabchi")],
         [Button.inline("🐟 ماهی", b"mahi"), Button.inline("🐈 پیشی", b"pishi")],
-        [Button.inline("🎰 رولت میو", b"roulette"), Button.inline("🧊 یخچال", b"yakhchal")],
-        [Button.inline("🧮 ریاضی", b"riazi"), Button.inline("⏰ ساعت پروفایل", b"saat")],
-        [Button.inline("🏓 پینگ", b"ping"), Button.inline("🌐 ترجمه", b"translate")],
-        [Button.inline("🤖 هوش", b"ai"), Button.inline("🆘 پشتیبانی", b"support")],
+        [Button.inline("🐾 پیشی خیابونی", b"pishi_street"), Button.inline("🎰 رولت میو", b"roulette")],
+        [Button.inline("🧊 یخچال", b"yakhchal"), Button.inline("🧮 ریاضی", b"riazi")],
+        [Button.inline("⏰ ساعت پروفایل", b"saat"), Button.inline("🏓 پینگ", b"ping")],
+        [Button.inline("🌐 ترجمه", b"translate"), Button.inline("🤖 هوش", b"ai")],
+        [Button.inline("🛡 امنیت چت", b"security"), Button.inline("🆘 پشتیبانی", b"support")],
     ]
     if uid is not None and uid == ADMIN_ID:
         rows.append([Button.inline("👑 پنل ادمین", b"admin")])
@@ -138,6 +153,8 @@ async def init_db():
                 "mahi_on BOOLEAN NOT NULL DEFAULT FALSE", "mahi_gap BIGINT",
                 "mahi_mode TEXT NOT NULL DEFAULT 'pishi'",
                 "pishi_on BOOLEAN NOT NULL DEFAULT FALSE", "pishi_gap BIGINT",
+                "pishi_street_on BOOLEAN NOT NULL DEFAULT FALSE", "pishi_street_gap BIGINT",
+                "security_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "roulette_on BOOLEAN NOT NULL DEFAULT FALSE", "roulette_gap BIGINT",
                 "yakhchal_on BOOLEAN NOT NULL DEFAULT FALSE", "yakhchal_gap BIGINT",
                 "riazi_on BOOLEAN NOT NULL DEFAULT FALSE",
@@ -440,6 +457,13 @@ async def safe_edit(client, event, text):
             pass
 
 
+# ---------- امنیت چت: کش پیام‌های خصوصی ----------
+def sec_put(key, value):
+    SEC_CACHE[key] = value
+    if len(SEC_CACHE) > SEC_CACHE_LIMIT:
+        SEC_CACHE.pop(next(iter(SEC_CACHE)))
+
+
 # ---------- کلاینت سلف هر کاربر ----------
 def attach_handlers(uid, client):
     async def on_tabchi_command(event):
@@ -512,18 +536,99 @@ def attach_handlers(uid, client):
             return
         await safe_edit(client, event, answer)
 
+    async def on_street(event):
+        # پیشی خیابونی: وقتی پیام با دکمه‌ی «نجات» توی گپ تنظیم‌شده بیاد، دکمه رو می‌زنه
+        acc = await get_account(uid)
+        if not acc or not acc["pishi_street_on"] or not acc["pishi_street_gap"]:
+            return
+        if event.chat_id != acc["pishi_street_gap"]:
+            return
+        if "پیشی خیابونی" not in (event.raw_text or ""):
+            return
+        for row in (event.buttons or []):
+            for b in row:
+                if "نجات" in clean(visible(b.text)):
+                    await asyncio.sleep(1)
+                    try:
+                        await b.click()
+                    except Exception:
+                        pass
+                    return
+
+    async def sec_new(event):
+        acc = await get_account(uid)
+        if not acc or not acc["security_on"]:
+            return
+        try:
+            sender = await event.get_sender()
+            who = " ".join(x for x in [getattr(sender, "first_name", None),
+                                       getattr(sender, "last_name", None)] if x) or "ناشناس"
+        except Exception:
+            who = "ناشناس"
+        sec_put((uid, event.id), {
+            "who": who, "sid": event.sender_id,
+            "text": event.raw_text or "[بدون متن]",
+        })
+
+    async def sec_edit(event):
+        acc = await get_account(uid)
+        if not acc or not acc["security_on"]:
+            return
+        old = SEC_CACHE.get((uid, event.id))
+        if old is None:
+            return  # نسخه‌ی اصلی قبل از روشن شدن امنیت رسیده، پس چیزی برای نشون دادن نیست
+        new_text = event.raw_text or "[بدون متن]"
+        if old["text"] == new_text:
+            return
+        try:
+            await client.send_message(
+                "me",
+                f"✏️ پیام ادیت شد\n"
+                f"کاربر: {old['who']} | آیدی عددی: {old['sid']}\n\n"
+                f"قبل از ادیت:\n{old['text']}\n\n"
+                f"بعد از ادیت:\n{new_text}",
+                parse_mode=None,
+            )
+        except Exception:
+            pass
+        old["text"] = new_text
+
+    async def sec_delete(event):
+        acc = await get_account(uid)
+        if not acc or not acc["security_on"]:
+            return
+        for mid in (event.deleted_ids or []):
+            old = SEC_CACHE.pop((uid, mid), None)
+            if old is None:
+                continue
+            try:
+                await client.send_message(
+                    "me",
+                    f"🗑 پیام حذف شد\n"
+                    f"کاربر: {old['who']} | آیدی عددی: {old['sid']}\n\n"
+                    f"متن پیام:\n{old['text']}",
+                    parse_mode=None,
+                )
+            except Exception:
+                pass
+
     client.add_event_handler(
         on_tabchi_command,
         events.NewMessage(outgoing=True, pattern=r"^تبچ[یي] متن (\d+) (\d+)$"),
     )
     client.add_event_handler(
         on_set_gap,
-        events.NewMessage(outgoing=True, pattern=r"^تنظیم (کارخونه|ماینر|میو|ماهی|پیشی|رولت|یخچال)$"),
+        events.NewMessage(outgoing=True,
+                          pattern=r"^تنظیم (کارخونه|ماینر|میو|ماهی|پیشی خیابونی|پیشی|رولت|یخچال)$"),
     )
     client.add_event_handler(on_ping, events.NewMessage(outgoing=True, pattern=r"^پینگ$"))
     client.add_event_handler(on_translate, events.NewMessage(outgoing=True, pattern=r"^ترجمه$"))
     client.add_event_handler(on_ai, events.NewMessage(outgoing=True, pattern=r"^هوش (.+)$"))
     client.add_event_handler(on_outgoing_message, events.NewMessage(outgoing=True))
+    client.add_event_handler(on_street, events.NewMessage(incoming=True))
+    client.add_event_handler(sec_new, events.NewMessage(incoming=True, func=lambda e: e.is_private))
+    client.add_event_handler(sec_edit, events.MessageEdited(incoming=True, func=lambda e: e.is_private))
+    client.add_event_handler(sec_delete, events.MessageDeleted())
 
 
 async def start_user_client(uid, session_str):
@@ -850,7 +955,7 @@ def start_named(uid, name):
         spawn((uid, "yakhchal"), yakhchal_loop(uid))
     elif name == "saat":
         spawn((uid, "saat"), saat_loop(uid))
-    elif name in ("riazi", "ping", "translate", "ai"):
+    elif name in ("riazi", "ping", "translate", "ai", "pishi_street", "security"):
         return  # این‌ها تسک جدا ندارن؛ هندلر خودشون روشن/خاموش رو چک می‌کنه
     else:
         spawn((uid, name), job_loop(uid, name))
@@ -999,7 +1104,7 @@ async def handle_login(event):
     login_state.pop(uid, None)
     await save_session(uid, session_str, phone=st.get("phone"))
     await start_user_client(uid, session_str)
-    await event.respond("✅ سلف فعال شد. حالا توی گپ مورد نظر بنویس: تنظیم کارخونه / ماینر / میو / ماهی / پیشی / رولت / یخچال")
+    await event.respond("✅ سلف فعال شد. حالا توی گپ مورد نظر بنویس: تنظیم کارخونه / ماینر / میو / ماهی / پیشی / پیشی خیابونی / رولت / یخچال")
 
 
 # ---------- منوی هر بخش ----------
