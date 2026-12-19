@@ -21,8 +21,18 @@ AI_API_KEY = os.environ.get("AI_API_KEY", "")     # کلید Gemini
 AI_MODEL = os.environ.get("AI_MODEL", "gemini-3.5-flash-lite")
 fernet = Fernet(os.environ["ENCRYPTION_KEY"].encode())
 
-INTERVAL = 15 * 60          # کارخونه، ماینر، ماهی، پیشی، رولت، یخچال
-MIOW_INTERVAL = 5 * 60      # میو
+# زمان پیش‌فرض هر بخش به دقیقه (کاربر می‌تونه تغییرش بده)
+DEFAULT_MIN = {
+    "karkhone": 15,
+    "miner": 15,
+    "miow": 5,
+    "mahi": 15,
+    "pishi": 15,
+    "roulette": 15,
+    "yakhchal": 15,
+}
+MIN_MINUTES = 1
+MAX_MINUTES = 1440
 MIN_TABCHI_INTERVAL = 30    # حداقل فاصله‌ی تبچی (ثانیه)
 AI_HISTORY_SEND = 20        # تعداد پیام‌های قبلی که به هوش فرستاده می‌شه
 AI_HISTORY_KEEP = 60        # تعداد پیام‌های قبلی که توی دیتابیس نگه داشته می‌شه
@@ -115,6 +125,7 @@ login_state = {}             # uid -> وضعیت ورود
 waiting_tabchi_text = set()  # کاربرهایی که باید متن تبچی بفرستن
 support_wait = set()         # کاربرهایی که باید پیام پشتیبانی بفرستن
 admin_reply_wait = {}        # آیدی ادمین -> شماره‌ی تیکتی که داره بهش جواب می‌ده
+waiting_interval = {}        # uid -> نام بخشی که منتظر عدد دقیقه‌ست
 running = {}                 # (uid, name) -> task
 locks = {}                   # قفل جدا برای هر کاربر
 SEC_CACHE = {}               # (uid, message_id) -> {who, sid, text} برای امنیت چت
@@ -135,6 +146,12 @@ def main_menu(uid=None):
     if uid is not None and uid == ADMIN_ID:
         rows.append([Button.inline("👑 پنل ادمین", b"admin")])
     return rows
+
+
+def interval_sec(acc, name):
+    """زمان انجام کار بخش به ثانیه: اگه کاربر تنظیم کرده باشه همون، وگرنه پیش‌فرض."""
+    val = acc[f"{name}_min"] if acc is not None else None
+    return int(val or DEFAULT_MIN[name]) * 60
 
 
 # ---------- دیتابیس ----------
@@ -166,7 +183,9 @@ async def init_db():
                 "ai_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "miner_coin TEXT NOT NULL DEFAULT 'USDT'",
                 "phone TEXT",
-                "username TEXT"):
+                "username TEXT",
+                "karkhone_min INT", "miner_min INT", "miow_min INT",
+                "mahi_min INT", "pishi_min INT", "roulette_min INT", "yakhchal_min INT"):
         await db.execute(f"ALTER TABLE accounts ADD COLUMN IF NOT EXISTS {col}")
     await db.execute("""
         CREATE TABLE IF NOT EXISTS tabchi_texts (
@@ -783,7 +802,7 @@ async def roulette_loop(uid):
                     await roulette_round(client, acc["roulette_gap"])
                 except Exception:
                     pass
-            await asyncio.sleep(INTERVAL)
+            await asyncio.sleep(interval_sec(acc, "roulette"))
     finally:
         if running.get(key) is asyncio.current_task():
             running.pop(key, None)
@@ -839,7 +858,7 @@ async def yakhchal_loop(uid):
                     await fridge_round(client, acc["yakhchal_gap"])
                 except Exception:
                     pass
-            await asyncio.sleep(INTERVAL)
+            await asyncio.sleep(interval_sec(acc, "yakhchal"))
     finally:
         if running.get(key) is asyncio.current_task():
             running.pop(key, None)
@@ -896,8 +915,9 @@ async def job_loop(uid, name):
     while True:
         client = clients.get(uid)
         acc = await get_account(uid)
+        wait = interval_sec(acc, name)
         if client is None or not acc or not acc[gap_col]:
-            await asyncio.sleep(INTERVAL)
+            await asyncio.sleep(wait)
             continue
         gap = acc[gap_col]
         coin = (acc["miner_coin"] if name == "miner" and acc["miner_coin"] else "USDT")
@@ -915,7 +935,7 @@ async def job_loop(uid, name):
                 except Exception:
                     pass
                 await asyncio.sleep(3)
-        await asyncio.sleep(INTERVAL)
+        await asyncio.sleep(wait)
 
 
 async def miow_loop(uid):
@@ -931,7 +951,7 @@ async def miow_loop(uid):
                     await client.send_message(acc["miow_gap"], "میو")
                 except Exception as e:
                     await bot.send_message(uid, f"خطا در میو: {e}")
-            await asyncio.sleep(MIOW_INTERVAL)
+            await asyncio.sleep(interval_sec(acc, "miow"))
     finally:
         if running.get(key) is asyncio.current_task():
             running.pop(key, None)
@@ -1073,6 +1093,7 @@ async def deactivate(uid, reply):
     for key in [k for k in running if k[0] == uid]:
         kill(key)
     login_state.pop(uid, None)
+    waiting_interval.pop(uid, None)
     client = clients.pop(uid, None)
     if client:
         try:
@@ -1141,9 +1162,17 @@ async def feature_menu(uid, name, reply):
         gap = acc[gap_col] if acc else None
         text += f"\nگپ: {'✅ تنظیم شده' if gap else '❌ تنظیم نشده'}"
 
+    if name in DEFAULT_MIN:
+        mins = interval_sec(acc, name) // 60
+        text += (f"\n⏱ زمان: هر {mins} دقیقه"
+                 f"\nبا «✏️ تغییر زمان» می‌تونی عدد دقیقه رو عوض کنی ({MIN_MINUTES} تا {MAX_MINUTES}).")
+
     btn = (Button.inline("⏹ خاموش", f"off:{name}".encode()) if on
            else Button.inline("▶️ روشن", f"on:{name}".encode()))
     rows = [[btn]]
+
+    if name in DEFAULT_MIN:
+        rows.append([Button.inline("✏️ تغییر زمان", f"setint:{name}".encode())])
 
     if name == "miner":
         current = (acc["miner_coin"] if acc and acc["miner_coin"] else "USDT")
@@ -1186,6 +1215,14 @@ async def set_feature(uid, name, on, reply):
         await update_field(uid, on_col, False)
         kill((uid, name))
     await feature_menu(uid, name, reply)
+
+
+async def restart_timer(uid, name):
+    """بعد از تغییر زمان، اگه بخش روشن بود، زمان‌بندیش رو از نو شروع می‌کنه."""
+    acc = await get_account(uid)
+    if acc and acc[FEATURES[name][0]]:
+        kill((uid, name))
+        start_named(uid, name)
 
 
 # ---------- منوی تبچی ----------
@@ -1294,6 +1331,15 @@ async def on_button(event):
         await event.respond(f"🗑 متن {idx} حذف شد")
         return await send_tabchi_menu(uid, event.respond)
 
+    if name.startswith("setint:"):
+        feat = name[7:]
+        if feat in DEFAULT_MIN:
+            waiting_interval[uid] = feat
+            return await event.respond(
+                f"عدد دقیقه‌ای که می‌خوای «{LABELS[feat]}» هر چند دقیقه انجام بشه رو بفرست "
+                f"(بین {MIN_MINUTES} تا {MAX_MINUTES}):")
+        return
+
     if name.startswith("coin:"):
         coin = name[5:]
         if coin in COINS:
@@ -1337,6 +1383,21 @@ async def on_message(event):
             return await event.respond(f"ارسال نشد: {e}")
         await mark_ticket_answered(tid)
         return await event.respond(f"✅ پاسخ برای کاربر {ticket['tg_id']} ارسال شد")
+
+    # کاربر داره زمان یه بخش رو تنظیم می‌کنه
+    if uid in waiting_interval:
+        feat = waiting_interval[uid]
+        try:
+            mins = int(text)
+        except ValueError:
+            return await event.respond("فقط عدد دقیقه بفرست، مثلاً 30")
+        if not MIN_MINUTES <= mins <= MAX_MINUTES:
+            return await event.respond(f"عدد باید بین {MIN_MINUTES} تا {MAX_MINUTES} باشه")
+        del waiting_interval[uid]
+        await update_field(uid, f"{feat}_min", mins)
+        await restart_timer(uid, feat)
+        await event.respond(f"✅ زمان {LABELS[feat]} شد هر {mins} دقیقه")
+        return await feature_menu(uid, feat, event.respond)
 
     if uid in login_state:
         return await handle_login(event)
