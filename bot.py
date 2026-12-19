@@ -27,6 +27,7 @@ MIN_TABCHI_INTERVAL = 30    # حداقل فاصله‌ی تبچی (ثانیه)
 AI_HISTORY_SEND = 20        # تعداد پیام‌های قبلی که به هوش فرستاده می‌شه
 AI_HISTORY_KEEP = 60        # تعداد پیام‌های قبلی که توی دیتابیس نگه داشته می‌شه
 SEC_CACHE_LIMIT = 3000      # حداکثر تعداد پیام خصوصی که برای امنیت چت نگه داشته می‌شه
+STREET_CLICKS = 7           # تعداد دفعاتی که پیشی خیابونی دکمه‌ی نجات رو می‌زنه
 TEHRAN = timezone(timedelta(hours=3, minutes=30))
 CANCEL_CHARS = ("❌", "✖", "✗", "×")
 ROULETTE_MARK = ("🔄", "🔁")
@@ -97,7 +98,7 @@ DESC = {
     ),
     "pishi_street": (
         "🐾 پیشی خیابونی: وقتی توی گپ تنظیم‌شده پیامی با «پیشی خیابونی» و دکمه‌ی «نجات» بیاد، "
-        "سلف خودش دکمه‌ی نجات رو می‌زنه."
+        "سلف دکمه‌ی نجات رو ۷ بار می‌زنه."
     ),
     "security": (
         "🛡 امنیت چت: هر پیام خصوصی‌ای که طرف مقابل ادیت یا پاک کنه، "
@@ -537,7 +538,8 @@ def attach_handlers(uid, client):
         await safe_edit(client, event, answer)
 
     async def on_street(event):
-        # پیشی خیابونی: وقتی پیام با دکمه‌ی «نجات» توی گپ تنظیم‌شده بیاد، دکمه رو می‌زنه
+        # پیشی خیابونی: وقتی پیام با دکمه‌ی «نجات» توی گپ تنظیم‌شده بیاد،
+        # تا ۷ بار دکمه‌ی نجات رو می‌زنه
         acc = await get_account(uid)
         if not acc or not acc["pishi_street_on"] or not acc["pishi_street_gap"]:
             return
@@ -545,15 +547,33 @@ def attach_handlers(uid, client):
             return
         if "پیشی خیابونی" not in (event.raw_text or ""):
             return
-        for row in (event.buttons or []):
-            for b in row:
-                if "نجات" in clean(visible(b.text)):
-                    await asyncio.sleep(1)
-                    try:
-                        await b.click()
-                    except Exception:
-                        pass
-                    return
+        if not event.buttons:
+            return
+        chat = event.chat_id
+        msg_id = event.id
+        await asyncio.sleep(1)
+        for _ in range(STREET_CLICKS):
+            try:
+                fresh = await client.get_messages(chat, ids=msg_id)
+            except Exception:
+                return
+            if not fresh or not fresh.buttons:
+                return
+            target = None
+            for row in fresh.buttons:
+                for b in row:
+                    if "نجات" in clean(visible(b.text)):
+                        target = b
+                        break
+                if target:
+                    break
+            if target is None:
+                return
+            try:
+                await target.click()
+            except Exception:
+                return
+            await asyncio.sleep(2)
 
     async def sec_new(event):
         acc = await get_account(uid)
