@@ -7,10 +7,14 @@ from cryptography.fernet import Fernet
 from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
 from telethon.errors import (
-    SessionPasswordNeededError, PhoneCodeInvalidError, PhoneNumberInvalidError
+    SessionPasswordNeededError, PhoneCodeInvalidError, PhoneNumberInvalidError,
+    UserNotParticipantError
 )
 from telethon.tl.functions.account import UpdateProfileRequest
 from telethon.tl.functions.updates import GetStateRequest
+from telethon.tl.functions.channels import GetParticipantRequest
+from telethon.tl.functions.messages import ExportChatInviteRequest
+from telethon.tl.types import InputChannel, InputPeerChannel, Channel
 
 API_ID = int(os.environ["API_ID"])
 API_HASH = os.environ["API_HASH"]
@@ -126,6 +130,7 @@ waiting_tabchi_text = set()  # کاربرهایی که باید متن تبچی 
 support_wait = set()         # کاربرهایی که باید پیام پشتیبانی بفرستن
 admin_reply_wait = {}        # آیدی ادمین -> شماره‌ی تیکتی که داره بهش جواب می‌ده
 waiting_interval = {}        # uid -> نام بخشی که منتظر عدد دقیقه‌ست
+waiting_fsub_add = set()     # ادمین‌هایی که باید آیدی کانال اجباری بفرستن
 running = {}                 # (uid, name) -> task
 locks = {}                   # قفل جدا برای هر کاربر
 SEC_CACHE = {}               # (uid, message_id) -> {who, sid, text} برای امنیت چت
@@ -215,6 +220,15 @@ async def init_db():
             text TEXT NOT NULL,
             answered BOOLEAN NOT NULL DEFAULT FALSE,
             created TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+    """)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS forced_channels (
+            ch_id BIGINT PRIMARY KEY,
+            access_hash BIGINT NOT NULL,
+            title TEXT,
+            username TEXT,
+            invite TEXT
         )
     """)
 
@@ -312,6 +326,60 @@ async def set_tabchi(uid, idx, **fields):
 
 async def delete_tabchi(uid, idx):
     await db.execute("DELETE FROM tabchi_texts WHERE tg_id=$1 AND idx=$2", uid, idx)
+
+
+# ---------- عضویت اجباری ----------
+async def get_forced_channels():
+    return await db.fetch("SELECT * FROM forced_channels ORDER BY ch_id")
+
+
+async def get_missing_channels(uid, user_entity):
+    """کانال‌هایی رو برمی‌گردونه که کاربر توشون عضو نیست."""
+    if uid == ADMIN_ID:
+        return []
+    missing = []
+    for r in await get_forced_channels():
+        try:
+            await bot(GetParticipantRequest(
+                channel=InputChannel(r["ch_id"], r["access_hash"]),
+                participant=user_entity,
+            ))
+        except UserNotParticipantError:
+            missing.append(r)
+        except Exception:
+            # اگه ربات نتونه عضویت رو چک کنه، برای امنیت، کاربر عضو حساب نمی‌شه
+            missing.append(r)
+    return missing
+
+
+def channel_label(r):
+    return f"@{r['username']}" if r["username"] else f"-100{r['ch_id']}"
+
+
+async def send_join_prompt(missing, reply):
+    for r in missing:
+        url = f"https://t.me/{r['username']}" if r["username"] else r["invite"]
+        label = f"📢 {channel_label(r)}"
+        btn = Button.url(label, url) if url else Button.inline(label, b"noop")
+        await reply("هنوز در این کانال عضو نیستی", buttons=[[btn]])
+    await reply("بعد از عضو شدن، روی دکمه‌ی زیر بزن:",
+                buttons=[[Button.inline("🔄 تلاش مجدد", b"recheck")]])
+
+
+async def fsub_menu(reply):
+    rows = await get_forced_channels()
+    buttons = []
+    for r in rows:
+        buttons.append([Button.inline(f"🗑 {channel_label(r)}", f"fsub_del:{r['ch_id']}".encode())])
+    buttons.append([Button.inline("➕ افزودن کانال", b"fsub_add")])
+    buttons.append([Button.inline("🔙 بازگشت", b"admin")])
+    if rows:
+        text = ("🔒 عضویت اجباری\nکسانی که ربات رو استارت می‌کنن باید توی این کانال‌ها عضو باشن.\n"
+                "برای حذف، روی کانال مورد نظر بزن.\n"
+                "یادت باشه ربات باید توی هر کانال ادمین باشه.")
+    else:
+        text = "🔒 عضویت اجباری\nهنوز کانالی اضافه نشده."
+    await reply(text, buttons=buttons)
 
 
 # ---------- حافظه‌ی هوش ----------
@@ -1071,6 +1139,7 @@ async def admin_users(reply):
 async def send_admin_menu(reply):
     await reply("👑 پنل ادمین", buttons=[
         [Button.inline("👥 کاربران", b"admin_users")],
+        [Button.inline("🔒 عضویت اجباری", b"fsub_menu")],
         [Button.inline("🔙 بازگشت", b"back")],
     ])
 
@@ -1249,7 +1318,13 @@ async def send_tabchi_menu(uid, reply):
 # ---------- هندلرها ----------
 @bot.on(events.NewMessage(pattern=r"^/start$"))
 async def start(event):
-    await event.respond("یه گزینه انتخاب کن:", buttons=main_menu(event.sender_id))
+    uid = event.sender_id
+    if uid != ADMIN_ID:
+        sender = await event.get_sender()
+        missing = await get_missing_channels(uid, sender)
+        if missing:
+            return await send_join_prompt(missing, event.respond)
+    await event.respond("یه گزینه انتخاب کن:", buttons=main_menu(uid))
 
 
 @bot.on(events.CallbackQuery)
@@ -1257,6 +1332,25 @@ async def on_button(event):
     uid = event.sender_id
     name = event.data.decode()
     await event.answer()
+
+    # دکمه‌ی کانال بدون لینک
+    if name == "noop":
+        return
+
+    # تلاش مجدد برای عضویت
+    if name == "recheck":
+        sender = await event.get_sender()
+        missing = await get_missing_channels(uid, sender)
+        if missing:
+            return await send_join_prompt(missing, event.respond)
+        return await event.respond("✅ عضویتت تأیید شد", buttons=main_menu(uid))
+
+    # عضویت اجباری: همه‌ی کاربرها (به‌جز ادمین) باید عضو باشن
+    if uid != ADMIN_ID:
+        sender = await event.get_sender()
+        missing = await get_missing_channels(uid, sender)
+        if missing:
+            return await send_join_prompt(missing, event.respond)
 
     if name == "activate_menu":
         return await event.respond("یه گزینه انتخاب کن:", buttons=[
@@ -1286,6 +1380,25 @@ async def on_button(event):
         tid = int(name.split(":", 1)[1])
         admin_reply_wait[uid] = tid
         return await event.respond(f"پاسخت به پیام پشتیبانی #{tid} رو بنویس:")
+
+    # عضویت اجباری: فقط برای ادمین
+    if name.startswith("fsub"):
+        if uid != ADMIN_ID:
+            return await event.respond("دسترسی نداری")
+        if name == "fsub_menu":
+            return await fsub_menu(event.respond)
+        if name == "fsub_add":
+            waiting_fsub_add.add(uid)
+            return await event.respond(
+                "آیدی کانال رو بفرست.\n"
+                "مثال: -1001234567890 یا @channelname\n"
+                "(ربات باید توی کانال ادمین باشه)")
+        if name.startswith("fsub_del:"):
+            ch_id = int(name.split(":", 1)[1])
+            await db.execute("DELETE FROM forced_channels WHERE ch_id=$1", ch_id)
+            await event.respond("🗑 کانال حذف شد")
+            return await fsub_menu(event.respond)
+        return
 
     # پنل ادمین: فقط برای ADMIN_ID
     if name.startswith("admin"):
@@ -1371,6 +1484,61 @@ async def on_message(event):
     if text.startswith("/"):
         return
 
+    # ادمین داره کانال اجباری اضافه می‌کنه
+    if uid == ADMIN_ID and uid in waiting_fsub_add:
+        waiting_fsub_add.discard(uid)
+        raw = text.strip()
+        try:
+            ident = int(raw) if raw.lstrip("-").isdigit() else raw
+            entity = await bot.get_entity(ident)
+            if not isinstance(entity, Channel):
+                return await event.respond("این آیدی مربوط به کانال نیست. دوباره بفرست:")
+            ch_id = entity.id
+            access_hash = entity.access_hash
+            username = entity.username
+            title = entity.title
+            invite = None
+            if not username:
+                try:
+                    inv = await bot(ExportChatInviteRequest(
+                        peer=InputPeerChannel(ch_id, access_hash)))
+                    invite = inv.link
+                except Exception:
+                    invite = None
+            await db.execute("""
+                INSERT INTO forced_channels (ch_id, access_hash, title, username, invite)
+                VALUES ($1, $2, $3, $4, $5)
+                ON CONFLICT (ch_id) DO UPDATE
+                SET access_hash = EXCLUDED.access_hash, title = EXCLUDED.title,
+                    username = EXCLUDED.username, invite = EXCLUDED.invite
+            """, ch_id, access_hash, title, username, invite)
+        except Exception as e:
+            waiting_fsub_add.add(uid)
+            return await event.respond(
+                f"کانال اضافه نشد. آیدی درست باشه و ربات توی کانال ادمین باشه.\nخطا: {str(e)[:150]}\n"
+                f"دوباره آیدی بفرست:")
+        await event.respond(f"✅ کانال «{title}» اضافه شد")
+        return await fsub_menu(event.respond)
+
+    # کاربر داره زمان یه بخش رو تنظیم می‌کنه
+    if uid in waiting_interval:
+        sender = await event.get_sender()
+        missing = await get_missing_channels(uid, sender)
+        if missing and uid != ADMIN_ID:
+            return await send_join_prompt(missing, event.respond)
+        feat = waiting_interval[uid]
+        try:
+            mins = int(text)
+        except ValueError:
+            return await event.respond("فقط عدد دقیقه بفرست، مثلاً 30")
+        if not MIN_MINUTES <= mins <= MAX_MINUTES:
+            return await event.respond(f"عدد باید بین {MIN_MINUTES} تا {MAX_MINUTES} باشه")
+        del waiting_interval[uid]
+        await update_field(uid, f"{feat}_min", mins)
+        await restart_timer(uid, feat)
+        await event.respond(f"✅ زمان {LABELS[feat]} شد هر {mins} دقیقه")
+        return await feature_menu(uid, feat, event.respond)
+
     # ادمین داره به یه تیکت جواب می‌ده
     if uid == ADMIN_ID and uid in admin_reply_wait:
         tid = admin_reply_wait.pop(uid)
@@ -1384,20 +1552,12 @@ async def on_message(event):
         await mark_ticket_answered(tid)
         return await event.respond(f"✅ پاسخ برای کاربر {ticket['tg_id']} ارسال شد")
 
-    # کاربر داره زمان یه بخش رو تنظیم می‌کنه
-    if uid in waiting_interval:
-        feat = waiting_interval[uid]
-        try:
-            mins = int(text)
-        except ValueError:
-            return await event.respond("فقط عدد دقیقه بفرست، مثلاً 30")
-        if not MIN_MINUTES <= mins <= MAX_MINUTES:
-            return await event.respond(f"عدد باید بین {MIN_MINUTES} تا {MAX_MINUTES} باشه")
-        del waiting_interval[uid]
-        await update_field(uid, f"{feat}_min", mins)
-        await restart_timer(uid, feat)
-        await event.respond(f"✅ زمان {LABELS[feat]} شد هر {mins} دقیقه")
-        return await feature_menu(uid, feat, event.respond)
+    # کاربرهایی که عضو کانال‌های اجباری نیستن، نمی‌تونن هیچ کاری بکنن
+    if uid != ADMIN_ID:
+        sender = await event.get_sender()
+        missing = await get_missing_channels(uid, sender)
+        if missing:
+            return await send_join_prompt(missing, event.respond)
 
     if uid in login_state:
         return await handle_login(event)
