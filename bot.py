@@ -1,4 +1,4 @@
-import asyncio, os, re, ast, operator, time
+import asyncio, os, re, ast, operator, time, io, json
 from datetime import datetime, timedelta, timezone
 import aiohttp
 import asyncpg
@@ -8,7 +8,7 @@ from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
 from telethon.errors import (
     SessionPasswordNeededError, PhoneCodeInvalidError, PhoneNumberInvalidError,
-    UserNotParticipantError
+    UserNotParticipantError, MessageNotModifiedError
 )
 from telethon.tl.functions.account import UpdateProfileRequest
 from telethon.tl.functions.updates import GetStateRequest
@@ -37,11 +37,13 @@ DEFAULT_MIN = {
 }
 MIN_MINUTES = 1
 MAX_MINUTES = 1440
-MIN_TABCHI_INTERVAL = 30    # حداقل فاصله‌ی تبچی (ثانیه)
-AI_HISTORY_SEND = 20        # تعداد پیام‌های قبلی که به هوش فرستاده می‌شه
-AI_HISTORY_KEEP = 60        # تعداد پیام‌های قبلی که توی دیتابیس نگه داشته می‌شه
-SEC_CACHE_LIMIT = 3000      # حداکثر تعداد پیام خصوصی که برای امنیت چت نگه داشته می‌شه
-STREET_CLICKS = 7           # تعداد دفعاتی که پیشی خیابونی دکمه‌ی نجات رو می‌زنه
+MIN_TABCHI_INTERVAL = 30       # حداقل فاصله‌ی تبچی (ثانیه)
+AI_HISTORY_SEND = 20           # تعداد پیام‌های قبلی که به هوش فرستاده می‌شه
+AI_HISTORY_KEEP = 60           # تعداد پیام‌های قبلی که توی دیتابیس نگه داشته می‌شه
+SEC_CACHE_LIMIT = 3000         # حداکثر تعداد پیام خصوصی برای امنیت چت
+STREET_CLICKS = 7              # تعداد دفعاتی که پیشی خیابونی دکمه‌ی نجات رو می‌زنه
+MENSHI_COOLDOWN = 600          # هر گپ حداکثر هر ۱۰ دقیقه یک بار جواب منشی
+DEFAULT_MENSHI_TEXT = "الان در دسترس نیستم، به زودی جواب می‌دم."
 TEHRAN = timezone(timedelta(hours=3, minutes=30))
 CANCEL_CHARS = ("❌", "✖", "✗", "×")
 ROULETTE_MARK = ("🔄", "🔁")
@@ -113,7 +115,6 @@ DESC = {
     "pishi_street": "برای فعال‌سازی: توی گپ مورد نظر بنویس «تنظیم پیشی خیابونی» و بعد این دکمه رو روشن کن.",
     "roulette": "برای فعال‌سازی: توی گپ مورد نظر بنویس «تنظیم رولت» و بعد این دکمه رو روشن کن.",
     "yakhchal": "برای فعال‌سازی: توی گپ مورد نظر بنویس «تنظیم یخچال» و بعد این دکمه رو روشن کن.",
-    "tabchi": "برای فعال‌سازی: متن جدید بساز، بعد توی گپ مورد نظر دستور «تبچی متن N ثانیه» رو بزن.",
     "riazi": "برای فعال‌سازی: این دکمه رو روشن کن و بعد هر عبارت ریاضی رو توی هر چتی بفرست.",
     "saat": "برای فعال‌سازی: این دکمه رو روشن کن.",
     "ping": "برای فعال‌سازی: این دکمه رو روشن کن و بعد توی هر چتی «پینگ» بفرست.",
@@ -127,13 +128,15 @@ db = None
 clients = {}                 # uid -> کلاینت سلف فعال
 login_state = {}             # uid -> وضعیت ورود
 waiting_tabchi_text = set()  # کاربرهایی که باید متن تبچی بفرستن
+waiting_menshi = set()       # کاربرهایی که باید متن منشی بفرستن
 support_wait = set()         # کاربرهایی که باید پیام پشتیبانی بفرستن
 admin_reply_wait = {}        # آیدی ادمین -> شماره‌ی تیکتی که داره بهش جواب می‌ده
+waiting_admin = {}           # آیدی ادمین -> کاری که منتظرشه (broadcast, block, unblock, fsub_add)
 waiting_interval = {}        # uid -> نام بخشی که منتظر عدد دقیقه‌ست
-waiting_fsub_add = set()     # ادمین‌هایی که باید آیدی کانال اجباری بفرستن
 running = {}                 # (uid, name) -> task
 locks = {}                   # قفل جدا برای هر کاربر
 SEC_CACHE = {}               # (uid, message_id) -> {who, sid, text} برای امنیت چت
+MENSHI_LAST = {}             # (uid, chat_id) -> زمان آخرین جواب منشی
 
 
 def main_menu(uid=None):
@@ -146,7 +149,8 @@ def main_menu(uid=None):
         [Button.inline("🧊 یخچال", b"yakhchal"), Button.inline("🧮 ریاضی", b"riazi")],
         [Button.inline("⏰ ساعت پروفایل", b"saat"), Button.inline("🏓 پینگ", b"ping")],
         [Button.inline("🌐 ترجمه", b"translate"), Button.inline("🤖 هوش", b"ai")],
-        [Button.inline("🛡 امنیت چت", b"security"), Button.inline("🆘 پشتیبانی", b"support")],
+        [Button.inline("🤖 منشی خودکار", b"menshi"), Button.inline("🛡 امنیت چت", b"security")],
+        [Button.inline("🆘 پشتیبانی", b"support")],
     ]
     if uid is not None and uid == ADMIN_ID:
         rows.append([Button.inline("👑 پنل ادمین", b"admin")])
@@ -186,6 +190,9 @@ async def init_db():
                 "ping_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "translate_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "ai_on BOOLEAN NOT NULL DEFAULT FALSE",
+                "menshi_on BOOLEAN NOT NULL DEFAULT FALSE",
+                "menshi_text TEXT",
+                "seen_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "miner_coin TEXT NOT NULL DEFAULT 'USDT'",
                 "phone TEXT",
                 "username TEXT",
@@ -229,6 +236,18 @@ async def init_db():
             title TEXT,
             username TEXT,
             invite TEXT
+        )
+    """)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            tg_id BIGINT PRIMARY KEY,
+            username TEXT,
+            first_seen TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+    """)
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS blocked_users (
+            tg_id BIGINT PRIMARY KEY
         )
     """)
 
@@ -328,26 +347,63 @@ async def delete_tabchi(uid, idx):
     await db.execute("DELETE FROM tabchi_texts WHERE tg_id=$1 AND idx=$2", uid, idx)
 
 
+# ---------- کاربران و مسدودی ----------
+async def touch_user(uid, username):
+    await db.execute("""
+        INSERT INTO users (tg_id, username) VALUES ($1, $2)
+        ON CONFLICT (tg_id) DO UPDATE SET username = EXCLUDED.username
+    """, uid, username)
+
+
+async def is_blocked(uid):
+    return bool(await db.fetchval("SELECT 1 FROM blocked_users WHERE tg_id=$1", uid))
+
+
+async def block_user(uid):
+    await db.execute("INSERT INTO blocked_users (tg_id) VALUES ($1) ON CONFLICT DO NOTHING", uid)
+    for key in [k for k in running if k[0] == uid]:
+        kill(key)
+    client = clients.pop(uid, None)
+    if client:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+
+
+async def unblock_user(uid):
+    await db.execute("DELETE FROM blocked_users WHERE tg_id=$1", uid)
+
+
 # ---------- عضویت اجباری ----------
 async def get_forced_channels():
     return await db.fetch("SELECT * FROM forced_channels ORDER BY ch_id")
 
 
-async def get_missing_channels(uid, user_entity):
+async def get_missing_channels(uid, sender):
     """کانال‌هایی رو برمی‌گردونه که کاربر توشون عضو نیست."""
     if uid == ADMIN_ID:
         return []
+    rows = await get_forced_channels()
+    if not rows:
+        return []
+    try:
+        inp = await bot.get_input_entity(sender)
+    except Exception:
+        inp = None
     missing = []
-    for r in await get_forced_channels():
+    for r in rows:
         try:
+            if inp is None:
+                raise RuntimeError("no entity")
             await bot(GetParticipantRequest(
                 channel=InputChannel(r["ch_id"], r["access_hash"]),
-                participant=user_entity,
+                participant=inp,
             ))
         except UserNotParticipantError:
             missing.append(r)
         except Exception:
-            # اگه ربات نتونه عضویت رو چک کنه، برای امنیت، کاربر عضو حساب نمی‌شه
+            # اگه چک عضویت ممکن نبود، کاربر عضو حساب نمی‌شه
             missing.append(r)
     return missing
 
@@ -356,14 +412,20 @@ def channel_label(r):
     return f"@{r['username']}" if r["username"] else f"-100{r['ch_id']}"
 
 
-async def send_join_prompt(missing, reply):
+def join_text(missing):
+    names = "\n".join(f"• {channel_label(r)}" for r in missing)
+    return (f"هنوز در این کانال عضو نیستی:\n{names}\n\n"
+            "بعد از عضو شدن، روی «🔄 تلاش مجدد» بزن.")
+
+
+def join_buttons(missing):
+    rows = []
     for r in missing:
         url = f"https://t.me/{r['username']}" if r["username"] else r["invite"]
         label = f"📢 {channel_label(r)}"
-        btn = Button.url(label, url) if url else Button.inline(label, b"noop")
-        await reply("هنوز در این کانال عضو نیستی", buttons=[[btn]])
-    await reply("بعد از عضو شدن، روی دکمه‌ی زیر بزن:",
-                buttons=[[Button.inline("🔄 تلاش مجدد", b"recheck")]])
+        rows.append([Button.url(label, url)] if url else [Button.inline(label, b"noop")])
+    rows.append([Button.inline("🔄 تلاش مجدد", b"recheck")])
+    return rows
 
 
 async def fsub_menu(reply):
@@ -380,6 +442,59 @@ async def fsub_menu(reply):
     else:
         text = "🔒 عضویت اجباری\nهنوز کانالی اضافه نشده."
     await reply(text, buttons=buttons)
+
+
+# ---------- پنل ادمین: آمار، بکاپ، پیام همگانی ----------
+async def make_stats():
+    on_cols = [v[0] for v in FEATURES.values()]
+    sums = ", ".join(f"SUM(CASE WHEN {c} THEN 1 ELSE 0 END) AS {c}" for c in on_cols)
+    row = await db.fetchrow(f"SELECT COUNT(*) AS total, {sums} FROM accounts")
+    users = await db.fetchval("SELECT COUNT(*) FROM users")
+    blocked = await db.fetchval("SELECT COUNT(*) FROM blocked_users")
+    t_all = await db.fetchval("SELECT COUNT(*) FROM support_tickets")
+    t_open = await db.fetchval("SELECT COUNT(*) FROM support_tickets WHERE NOT answered")
+    chans = await db.fetchval("SELECT COUNT(*) FROM forced_channels")
+    lines = [
+        "📊 آمار ربات",
+        f"👤 کاربران ربات: {users}",
+        f"🔑 سلف‌های فعال: {row['total']}",
+        f"🚫 مسدود: {blocked}",
+        f"📩 تیکت پشتیبانی: {t_all} (بی‌پاسخ: {t_open})",
+        f"🔒 کانال‌های اجباری: {chans}",
+        "",
+        "تعداد سلف‌هایی که هر بخش رو روشن دارن:",
+    ]
+    for name, (on, _) in FEATURES.items():
+        lines.append(f"• {LABELS[name]}: {row[on] or 0}")
+    return "\n".join(lines)
+
+
+async def make_backup():
+    tables = ["accounts", "tabchi_texts", "ai_history", "support_tickets",
+              "forced_channels", "users", "blocked_users"]
+    data = {}
+    for t in tables:
+        rows = await db.fetch(f"SELECT * FROM {t}")
+        data[t] = [dict(r) for r in rows]
+    raw = json.dumps(data, ensure_ascii=False, default=str, indent=1).encode()
+    bio = io.BytesIO(raw)
+    bio.name = f"backup_{datetime.now(TEHRAN):%Y%m%d_%H%M}.json"
+    return bio
+
+
+async def do_broadcast(text, reply):
+    rows = await db.fetch("SELECT tg_id FROM users")
+    ok = fail = 0
+    for r in rows:
+        if await is_blocked(r["tg_id"]):
+            continue
+        try:
+            await bot.send_message(r["tg_id"], text, parse_mode=None)
+            ok += 1
+        except Exception:
+            fail += 1
+        await asyncio.sleep(0.05)
+    await reply(f"✅ ارسال شد: {ok}\n❌ ناموفق: {fail}")
 
 
 # ---------- حافظه‌ی هوش ----------
@@ -484,13 +599,34 @@ async def measure_ping(client):
 
 # ---------- ترجمه ----------
 async def translate_to_fa(text):
-    params = {"client": "gtx", "sl": "auto", "tl": "fa", "dt": "t", "q": text}
-    timeout = aiohttp.ClientTimeout(total=10)
-    async with aiohttp.ClientSession(timeout=timeout) as s:
-        async with s.get("https://translate.googleapis.com/translate_a/single", params=params) as r:
-            data = await r.json(content_type=None)
-    result = "".join(part[0] for part in data[0] if part and part[0])
-    return result[:4000]
+    """اول از گوگل ترجمه می‌کنه، اگه نشد از MyMemory. اگه هر دو نشد، دلیل رو برمی‌گردونه."""
+    errors = []
+    timeout = aiohttp.ClientTimeout(total=12)
+    try:
+        params = {"client": "gtx", "sl": "auto", "tl": "fa", "dt": "t", "q": text}
+        async with aiohttp.ClientSession(timeout=timeout) as s:
+            async with s.get("https://translate.googleapis.com/translate_a/single", params=params) as r:
+                if r.status != 200:
+                    raise RuntimeError(f"status {r.status}")
+                data = await r.json(content_type=None)
+        out = "".join(part[0] for part in data[0] if part and part[0])
+        if out.strip():
+            return out[:4000]
+        raise RuntimeError("جواب خالی")
+    except Exception as e:
+        errors.append(f"google: {str(e)[:80]}")
+    try:
+        params = {"q": text[:450], "langpair": "en|fa"}
+        async with aiohttp.ClientSession(timeout=timeout) as s:
+            async with s.get("https://api.mymemory.translated.net/get", params=params) as r:
+                data = await r.json(content_type=None)
+        out = (data.get("responseData") or {}).get("translatedText", "")
+        if out.strip():
+            return out[:4000]
+        raise RuntimeError("جواب خالی")
+    except Exception as e:
+        errors.append(f"mymemory: {str(e)[:80]}")
+    raise RuntimeError("ترجمه انجام نشد (" + " | ".join(errors) + ")")
 
 
 # ---------- هوش (Gemini) ----------
@@ -570,12 +706,12 @@ def attach_handlers(uid, client):
         await bot.send_message(uid, f"✅ گپ {LABELS[name]} همین گپ تنظیم شد")
 
     async def on_outgoing_message(event):
-        acc = await get_account(uid)
-        if not acc or not acc["riazi_on"]:
-            return
         text = event.raw_text.strip()
         result = safe_math(text)
         if result is None:
+            return
+        acc = await get_account(uid)
+        if not acc or not acc["riazi_on"]:
             return
         try:
             await event.edit(f"{text} = {result}")
@@ -583,7 +719,7 @@ def attach_handlers(uid, client):
             pass
 
     async def on_ping(event):
-        if event.raw_text.strip() != "پینگ":
+        if clean(event.raw_text.strip()) != clean("پینگ"):
             return
         acc = await get_account(uid)
         if not acc or not acc["ping_on"]:
@@ -595,19 +731,20 @@ def attach_handlers(uid, client):
             pass
 
     async def on_translate(event):
-        if event.raw_text.strip() != "ترجمه" or not event.is_reply:
+        if clean(event.raw_text.strip()) != clean("ترجمه") or not event.is_reply:
             return
         acc = await get_account(uid)
         if not acc or not acc["translate_on"]:
             return
+        replied = await event.get_reply_message()
+        src = (replied.raw_text if replied else "") or ""
+        if not src.strip():
+            return await safe_edit(client, event, "⚠️ روی یه پیامی که متن داره ریپلای کن")
         try:
-            replied = await event.get_reply_message()
-            if not replied or not replied.raw_text:
-                return
-            fa = await translate_to_fa(replied.raw_text)
-            await event.edit(fa)
-        except Exception:
-            pass
+            fa = await translate_to_fa(src)
+        except Exception as e:
+            return await safe_edit(client, event, f"⚠️ {e}")
+        await safe_edit(client, event, fa)
 
     async def on_ai(event):
         acc = await get_account(uid)
@@ -662,6 +799,29 @@ def attach_handlers(uid, client):
             except Exception:
                 return
             await asyncio.sleep(2)
+
+    async def on_private_in(event):
+        # سین خودکار و منشی خودکار برای پیام‌های پیوی ورودی
+        acc = await get_account(uid)
+        if not acc:
+            return
+        if acc["seen_on"]:
+            try:
+                await client.send_read_acknowledge(event.chat_id)
+            except Exception:
+                pass
+        if not acc["menshi_on"]:
+            return
+        key = (uid, event.chat_id)
+        now = time.time()
+        if now - MENSHI_LAST.get(key, 0) < MENSHI_COOLDOWN:
+            return
+        MENSHI_LAST[key] = now
+        text = acc["menshi_text"] or DEFAULT_MENSHI_TEXT
+        try:
+            await client.send_message(event.chat_id, text, parse_mode=None)
+        except Exception:
+            pass
 
     async def sec_new(event):
         acc = await get_account(uid)
@@ -729,11 +889,12 @@ def attach_handlers(uid, client):
         events.NewMessage(outgoing=True,
                           pattern=r"^تنظیم (کارخونه|ماینر|میو|ماهی|پیشی خیابونی|پیشی|رولت|یخچال)$"),
     )
-    client.add_event_handler(on_ping, events.NewMessage(outgoing=True, pattern=r"^پینگ$"))
-    client.add_event_handler(on_translate, events.NewMessage(outgoing=True, pattern=r"^ترجمه$"))
+    client.add_event_handler(on_ping, events.NewMessage(outgoing=True))
+    client.add_event_handler(on_translate, events.NewMessage(outgoing=True))
     client.add_event_handler(on_ai, events.NewMessage(outgoing=True, pattern=r"^هوش (.+)$"))
     client.add_event_handler(on_outgoing_message, events.NewMessage(outgoing=True))
     client.add_event_handler(on_street, events.NewMessage(incoming=True))
+    client.add_event_handler(on_private_in, events.NewMessage(incoming=True, func=lambda e: e.is_private))
     client.add_event_handler(sec_new, events.NewMessage(incoming=True, func=lambda e: e.is_private))
     client.add_event_handler(sec_edit, events.MessageEdited(incoming=True, func=lambda e: e.is_private))
     client.add_event_handler(sec_delete, events.MessageDeleted())
@@ -1078,6 +1239,8 @@ async def restore():
     # بعد از ری‌استارت، سلف‌ها و جاب‌های روشن رو دوباره بالا میاره
     for row in await db.fetch("SELECT * FROM accounts"):
         uid = row["tg_id"]
+        if await is_blocked(uid):
+            continue
         try:
             client = await start_user_client(uid, decrypt(row["session_enc"]))
         except Exception:
@@ -1090,7 +1253,7 @@ async def restore():
         start_tabchi(row["tg_id"], row["idx"])
 
 
-# ---------- پنل ادمین ----------
+# ---------- پنل ادمین: کاربران سلف ----------
 async def admin_users(reply):
     rows = await db.fetch("SELECT tg_id, phone, username, session_enc FROM accounts ORDER BY tg_id")
     if not rows:
@@ -1138,7 +1301,12 @@ async def admin_users(reply):
 
 async def send_admin_menu(reply):
     await reply("👑 پنل ادمین", buttons=[
-        [Button.inline("👥 کاربران", b"admin_users")],
+        [Button.inline("👥 کاربران سلف", b"admin_users")],
+        [Button.inline("📊 آمار", b"admin_stats")],
+        [Button.inline("📣 پیام همگانی", b"admin_broadcast")],
+        [Button.inline("🚫 مسدود کردن کاربر", b"admin_block")],
+        [Button.inline("✅ آزاد کردن کاربر", b"admin_unblock")],
+        [Button.inline("💾 بکاپ دیتابیس", b"admin_backup")],
         [Button.inline("🔒 عضویت اجباری", b"fsub_menu")],
         [Button.inline("🔙 بازگشت", b"back")],
     ])
@@ -1294,6 +1462,30 @@ async def restart_timer(uid, name):
         start_named(uid, name)
 
 
+# ---------- منوی منشی خودکار ----------
+async def menshi_menu(uid, reply):
+    acc = await get_account(uid)
+    m_on = bool(acc and acc["menshi_on"])
+    s_on = bool(acc and acc["seen_on"])
+    current = (acc["menshi_text"] if acc and acc["menshi_text"] else DEFAULT_MENSHI_TEXT)
+    text = (
+        "🤖 منشی خودکار\n"
+        "وقتی کسی توی پیوی بهت پیام بده، متن منشی براش فرستاده می‌شه "
+        "(برای هر گپ حداکثر هر ۱۰ دقیقه یک بار).\n\n"
+        f"متن فعلی: {current}\n"
+        f"منشی: {'🟢 روشن' if m_on else '⚪ خاموش'}\n"
+        f"سین خودکار: {'🟢 روشن' if s_on else '⚪ خاموش'}\n\n"
+        "سین خودکار: پیام‌های پیوی ورودی بدون اینکه تو بازشون کنی، سین می‌خورن."
+    )
+    buttons = [
+        [Button.inline("⏹ خاموش کردن منشی" if m_on else "▶️ روشن کردن منشی", b"menshi_toggle")],
+        [Button.inline("✏️ تنظیم متن", b"menshi_text")],
+        [Button.inline("👁 سین خودکار: " + ("خاموش کن" if s_on else "روشن کن"), b"seen_toggle")],
+        [Button.inline("🔙 بازگشت", b"back")],
+    ]
+    await reply(text, buttons=buttons)
+
+
 # ---------- منوی تبچی ----------
 async def send_tabchi_menu(uid, reply):
     rows = await list_tabchi(uid)
@@ -1315,15 +1507,35 @@ async def send_tabchi_menu(uid, reply):
     await reply(text, buttons=buttons)
 
 
+async def recheck_join(event, uid, sender):
+    """دکمه‌ی تلاش مجدد: همون پیام کانال‌ها رو ویرایش می‌کنه."""
+    missing = await get_missing_channels(uid, sender)
+    if missing:
+        try:
+            await event.edit(join_text(missing), buttons=join_buttons(missing))
+        except MessageNotModifiedError:
+            pass
+        except Exception:
+            pass
+        return
+    try:
+        await event.edit("✅ عضویتت تأیید شد", buttons=main_menu(uid))
+    except Exception:
+        await event.respond("✅ عضویتت تأیید شد", buttons=main_menu(uid))
+
+
 # ---------- هندلرها ----------
 @bot.on(events.NewMessage(pattern=r"^/start$"))
 async def start(event):
     uid = event.sender_id
+    if uid != ADMIN_ID and await is_blocked(uid):
+        return await event.respond("⛔ دسترسی نداری")
+    sender = await event.get_sender()
+    await touch_user(uid, getattr(sender, "username", None))
     if uid != ADMIN_ID:
-        sender = await event.get_sender()
         missing = await get_missing_channels(uid, sender)
         if missing:
-            return await send_join_prompt(missing, event.respond)
+            return await event.respond(join_text(missing), buttons=join_buttons(missing))
     await event.respond("یه گزینه انتخاب کن:", buttons=main_menu(uid))
 
 
@@ -1333,24 +1545,23 @@ async def on_button(event):
     name = event.data.decode()
     await event.answer()
 
-    # دکمه‌ی کانال بدون لینک
     if name == "noop":
         return
 
-    # تلاش مجدد برای عضویت
+    if uid != ADMIN_ID and await is_blocked(uid):
+        return await event.respond("⛔ دسترسی نداری")
+
+    sender = await event.get_sender()
+    await touch_user(uid, getattr(sender, "username", None))
+
     if name == "recheck":
-        sender = await event.get_sender()
-        missing = await get_missing_channels(uid, sender)
-        if missing:
-            return await send_join_prompt(missing, event.respond)
-        return await event.respond("✅ عضویتت تأیید شد", buttons=main_menu(uid))
+        return await recheck_join(event, uid, sender)
 
     # عضویت اجباری: همه‌ی کاربرها (به‌جز ادمین) باید عضو باشن
     if uid != ADMIN_ID:
-        sender = await event.get_sender()
         missing = await get_missing_channels(uid, sender)
         if missing:
-            return await send_join_prompt(missing, event.respond)
+            return await event.respond(join_text(missing), buttons=join_buttons(missing))
 
     if name == "activate_menu":
         return await event.respond("یه گزینه انتخاب کن:", buttons=[
@@ -1381,14 +1592,36 @@ async def on_button(event):
         admin_reply_wait[uid] = tid
         return await event.respond(f"پاسخت به پیام پشتیبانی #{tid} رو بنویس:")
 
-    # عضویت اجباری: فقط برای ادمین
-    if name.startswith("fsub"):
+    # پنل ادمین و عضویت اجباری: فقط برای ADMIN_ID
+    if name.startswith("admin") or name.startswith("fsub"):
         if uid != ADMIN_ID:
             return await event.respond("دسترسی نداری")
+        if name == "admin":
+            return await send_admin_menu(event.respond)
+        if name == "admin_users":
+            return await admin_users(event.respond)
+        if name == "admin_stats":
+            return await event.respond(await make_stats(), buttons=[[Button.inline("🔙 بازگشت", b"admin")]])
+        if name == "admin_broadcast":
+            waiting_admin[uid] = "broadcast"
+            return await event.respond("متن پیام همگانی رو بفرست (به همه‌ی کاربرهای ربات میره):")
+        if name == "admin_block":
+            waiting_admin[uid] = "block"
+            return await event.respond("آیدی عددی کاربری که می‌خوای مسدود کنی رو بفرست:")
+        if name == "admin_unblock":
+            waiting_admin[uid] = "unblock"
+            return await event.respond("آیدی عددی کاربری که می‌خوای آزاد کنی رو بفرست:")
+        if name == "admin_backup":
+            bio = await make_backup()
+            await bot.send_file(
+                ADMIN_ID, bio,
+                caption="💾 بکاپ دیتابیس. سشن‌ها رمزنگاری شدن؛ برای خوندنشون ENCRYPTION_KEY لازمه.",
+            )
+            return
         if name == "fsub_menu":
             return await fsub_menu(event.respond)
         if name == "fsub_add":
-            waiting_fsub_add.add(uid)
+            waiting_admin[uid] = "fsub_add"
             return await event.respond(
                 "آیدی کانال رو بفرست.\n"
                 "مثال: -1001234567890 یا @channelname\n"
@@ -1398,16 +1631,6 @@ async def on_button(event):
             await db.execute("DELETE FROM forced_channels WHERE ch_id=$1", ch_id)
             await event.respond("🗑 کانال حذف شد")
             return await fsub_menu(event.respond)
-        return
-
-    # پنل ادمین: فقط برای ADMIN_ID
-    if name.startswith("admin"):
-        if uid != ADMIN_ID:
-            return await event.respond("دسترسی نداری")
-        if name == "admin":
-            return await send_admin_menu(event.respond)
-        if name == "admin_users":
-            return await admin_users(event.respond)
         return
 
     if uid not in clients:
@@ -1444,6 +1667,23 @@ async def on_button(event):
         await event.respond(f"🗑 متن {idx} حذف شد")
         return await send_tabchi_menu(uid, event.respond)
 
+    if name == "menshi":
+        return await menshi_menu(uid, event.respond)
+
+    if name == "menshi_toggle":
+        acc = await get_account(uid)
+        await update_field(uid, "menshi_on", not bool(acc and acc["menshi_on"]))
+        return await menshi_menu(uid, event.respond)
+
+    if name == "seen_toggle":
+        acc = await get_account(uid)
+        await update_field(uid, "seen_on", not bool(acc and acc["seen_on"]))
+        return await menshi_menu(uid, event.respond)
+
+    if name == "menshi_text":
+        waiting_menshi.add(uid)
+        return await event.respond("متن منشی رو بفرست:")
+
     if name.startswith("setint:"):
         feat = name[7:]
         if feat in DEFAULT_MIN:
@@ -1475,23 +1715,33 @@ async def on_button(event):
         return await feature_menu(uid, name, event.respond)
 
 
-@bot.on(events.NewMessage)
-async def on_message(event):
-    if not event.is_private:
-        return
-    uid = event.sender_id
-    text = event.raw_text.strip()
-    if text.startswith("/"):
-        return
+async def handle_admin_input(event, uid, text):
+    """ورودی‌هایی که ادمین بعد از زدن دکمه‌های پنل می‌فرسته."""
+    act = waiting_admin.pop(uid)
 
-    # ادمین داره کانال اجباری اضافه می‌کنه
-    if uid == ADMIN_ID and uid in waiting_fsub_add:
-        waiting_fsub_add.discard(uid)
-        raw = text.strip()
+    if act == "broadcast":
+        return await do_broadcast(event.raw_text, event.respond)
+
+    if act in ("block", "unblock"):
         try:
-            ident = int(raw) if raw.lstrip("-").isdigit() else raw
+            target = int(text)
+        except ValueError:
+            waiting_admin[uid] = act
+            return await event.respond("فقط آیدی عددی بفرست:")
+        if act == "block":
+            if target == ADMIN_ID:
+                return await event.respond("نمی‌تونی خودتو مسدود کنی")
+            await block_user(target)
+            return await event.respond(f"🚫 کاربر {target} مسدود شد")
+        await unblock_user(target)
+        return await event.respond(f"✅ کاربر {target} آزاد شد")
+
+    if act == "fsub_add":
+        try:
+            ident = int(text) if text.lstrip("-").isdigit() else text
             entity = await bot.get_entity(ident)
             if not isinstance(entity, Channel):
+                waiting_admin[uid] = "fsub_add"
                 return await event.respond("این آیدی مربوط به کانال نیست. دوباره بفرست:")
             ch_id = entity.id
             access_hash = entity.access_hash
@@ -1513,31 +1763,32 @@ async def on_message(event):
                     username = EXCLUDED.username, invite = EXCLUDED.invite
             """, ch_id, access_hash, title, username, invite)
         except Exception as e:
-            waiting_fsub_add.add(uid)
+            waiting_admin[uid] = "fsub_add"
             return await event.respond(
                 f"کانال اضافه نشد. آیدی درست باشه و ربات توی کانال ادمین باشه.\nخطا: {str(e)[:150]}\n"
                 f"دوباره آیدی بفرست:")
         await event.respond(f"✅ کانال «{title}» اضافه شد")
         return await fsub_menu(event.respond)
 
-    # کاربر داره زمان یه بخش رو تنظیم می‌کنه
-    if uid in waiting_interval:
-        sender = await event.get_sender()
-        missing = await get_missing_channels(uid, sender)
-        if missing and uid != ADMIN_ID:
-            return await send_join_prompt(missing, event.respond)
-        feat = waiting_interval[uid]
-        try:
-            mins = int(text)
-        except ValueError:
-            return await event.respond("فقط عدد دقیقه بفرست، مثلاً 30")
-        if not MIN_MINUTES <= mins <= MAX_MINUTES:
-            return await event.respond(f"عدد باید بین {MIN_MINUTES} تا {MAX_MINUTES} باشه")
-        del waiting_interval[uid]
-        await update_field(uid, f"{feat}_min", mins)
-        await restart_timer(uid, feat)
-        await event.respond(f"✅ زمان {LABELS[feat]} شد هر {mins} دقیقه")
-        return await feature_menu(uid, feat, event.respond)
+
+@bot.on(events.NewMessage)
+async def on_message(event):
+    if not event.is_private:
+        return
+    uid = event.sender_id
+    text = event.raw_text.strip()
+    if text.startswith("/"):
+        return
+
+    if uid != ADMIN_ID and await is_blocked(uid):
+        return
+
+    sender = await event.get_sender()
+    await touch_user(uid, getattr(sender, "username", None))
+
+    # ادمین: ورودی‌های پنل
+    if uid == ADMIN_ID and uid in waiting_admin:
+        return await handle_admin_input(event, uid, text)
 
     # ادمین داره به یه تیکت جواب می‌ده
     if uid == ADMIN_ID and uid in admin_reply_wait:
@@ -1554,13 +1805,33 @@ async def on_message(event):
 
     # کاربرهایی که عضو کانال‌های اجباری نیستن، نمی‌تونن هیچ کاری بکنن
     if uid != ADMIN_ID:
-        sender = await event.get_sender()
         missing = await get_missing_channels(uid, sender)
         if missing:
-            return await send_join_prompt(missing, event.respond)
+            return await event.respond(join_text(missing), buttons=join_buttons(missing))
 
     if uid in login_state:
         return await handle_login(event)
+
+    if uid in waiting_menshi:
+        waiting_menshi.discard(uid)
+        await update_field(uid, "menshi_text", event.raw_text[:1000])
+        await event.respond("✅ متن منشی ذخیره شد")
+        return await menshi_menu(uid, event.respond)
+
+    # کاربر داره زمان یه بخش رو تنظیم می‌کنه
+    if uid in waiting_interval:
+        feat = waiting_interval[uid]
+        try:
+            mins = int(text)
+        except ValueError:
+            return await event.respond("فقط عدد دقیقه بفرست، مثلاً 30")
+        if not MIN_MINUTES <= mins <= MAX_MINUTES:
+            return await event.respond(f"عدد باید بین {MIN_MINUTES} تا {MAX_MINUTES} باشه")
+        del waiting_interval[uid]
+        await update_field(uid, f"{feat}_min", mins)
+        await restart_timer(uid, feat)
+        await event.respond(f"✅ زمان {LABELS[feat]} شد هر {mins} دقیقه")
+        return await feature_menu(uid, feat, event.respond)
 
     if uid in waiting_tabchi_text:
         waiting_tabchi_text.discard(uid)
@@ -1575,7 +1846,6 @@ async def on_message(event):
 
     if uid in support_wait:
         support_wait.discard(uid)
-        sender = await event.get_sender()
         username = getattr(sender, "username", None)
         tid = await add_ticket(uid, username, event.raw_text)
         if ADMIN_ID:
