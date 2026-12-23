@@ -708,12 +708,14 @@ async def translate_to_fa(text):
             async with s.get("https://api.mymemory.translated.net/get", params=params) as r:
                 data = await r.json(content_type=None)
         out = (data.get("responseData") or {}).get("translatedText", "")
+        if "MYMEMORY WARNING" in out.upper():
+            raise RuntimeError("سهمیه‌ی رایگان ترجمه‌ی امروز تموم شده، فردا دوباره امتحان کن")
         if out.strip():
             return out[:4000]
         raise RuntimeError("جواب خالی")
     except Exception as e:
-        errors.append(f"mymemory: {str(e)[:80]}")
-    raise RuntimeError("ترجمه انجام نشد (" + " | ".join(errors) + ")")
+        errors.append(str(e)[:120])
+    raise RuntimeError("ترجمه انجام نشد: " + " | ".join(errors))
 
 
 # ---------- هوش ----------
