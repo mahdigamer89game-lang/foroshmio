@@ -685,10 +685,39 @@ async def measure_ping(client):
     return int((time.perf_counter() - t0) * 1000)
 
 
-# ---------- ترجمه ----------
+# ---------- ترجمه: Gemini ← گوگل ← MyMemory ----------
 async def translate_to_fa(text):
     errors = []
-    timeout = aiohttp.ClientTimeout(total=12)
+    timeout = aiohttp.ClientTimeout(total=20)
+
+    # 1) Gemini
+    if AI_API_KEY:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{AI_MODEL}:generateContent"
+            body = {
+                "systemInstruction": {
+                    "parts": [{"text": "فقط ترجمه‌ی متن به فارسی رو برگردون. هیچ توضیح اضافه‌ای ننویس."}]
+                },
+                "contents": [{"role": "user", "parts": [{"text": text[:3000]}]}],
+            }
+            headers = {"x-goog-api-key": AI_API_KEY, "Content-Type": "application/json"}
+            async with aiohttp.ClientSession(timeout=timeout) as s:
+                async with s.post(url, headers=headers, json=body) as r:
+                    status = r.status
+                    data = await r.json(content_type=None)
+            if status != 200:
+                raise RuntimeError(f"status {status}")
+            cand = ((data or {}).get("candidates") or [{}])[0]
+            out = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", [])).strip()
+            if out:
+                return out[:4000]
+            raise RuntimeError("جواب خالی")
+        except Exception as e:
+            errors.append(f"gemini: {str(e)[:80]}")
+    else:
+        errors.append("gemini: کلید تنظیم نشده")
+
+    # 2) گوگل
     try:
         params = {"client": "gtx", "sl": "auto", "tl": "fa", "dt": "t", "q": text}
         async with aiohttp.ClientSession(timeout=timeout) as s:
@@ -702,6 +731,8 @@ async def translate_to_fa(text):
         raise RuntimeError("جواب خالی")
     except Exception as e:
         errors.append(f"google: {str(e)[:80]}")
+
+    # 3) MyMemory
     try:
         params = {"q": text[:450], "langpair": "en|fa"}
         async with aiohttp.ClientSession(timeout=timeout) as s:
@@ -709,13 +740,14 @@ async def translate_to_fa(text):
                 data = await r.json(content_type=None)
         out = (data.get("responseData") or {}).get("translatedText", "")
         if "MYMEMORY WARNING" in out.upper():
-            raise RuntimeError("سهمیه‌ی رایگان ترجمه‌ی امروز تموم شده، فردا دوباره امتحان کن")
+            raise RuntimeError("سهمیه‌ی این سرویس پر شده")
         if out.strip():
             return out[:4000]
         raise RuntimeError("جواب خالی")
     except Exception as e:
-        errors.append(str(e)[:120])
-    raise RuntimeError("ترجمه انجام نشد: " + " | ".join(errors))
+        errors.append(f"mymemory: {str(e)[:80]}")
+
+    raise RuntimeError("ترجمه انجام نشد (" + " | ".join(errors) + ")")
 
 
 # ---------- هوش ----------
