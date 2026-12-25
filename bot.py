@@ -690,7 +690,6 @@ async def translate_to_fa(text):
     errors = []
     timeout = aiohttp.ClientTimeout(total=20)
 
-    # 1) Gemini
     if AI_API_KEY:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{AI_MODEL}:generateContent"
@@ -717,7 +716,6 @@ async def translate_to_fa(text):
     else:
         errors.append("gemini: کلید تنظیم نشده")
 
-    # 2) گوگل
     try:
         params = {"client": "gtx", "sl": "auto", "tl": "fa", "dt": "t", "q": text}
         async with aiohttp.ClientSession(timeout=timeout) as s:
@@ -732,7 +730,6 @@ async def translate_to_fa(text):
     except Exception as e:
         errors.append(f"google: {str(e)[:80]}")
 
-    # 3) MyMemory
     try:
         params = {"q": text[:450], "langpair": "en|fa"}
         async with aiohttp.ClientSession(timeout=timeout) as s:
@@ -1500,13 +1497,18 @@ async def handle_login(event):
     if st["phase"] == "phone":
         phone = event.raw_text.strip()
         try:
+            if not client.is_connected():
+                await client.connect()
             sent = await client.send_code_request(phone)
         except PhoneNumberInvalidError:
             return await event.respond("شماره نامعتبره. دوباره با کد کشور بفرست:")
         except Exception as e:
             login_state.pop(uid, None)
-            await client.disconnect()
-            return await event.respond(f"خطا: {e}")
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+            return await event.respond(f"خطا از تلگرام: {type(e).__name__}: {e}")
         st.update(phone=phone, hash=sent.phone_code_hash, phase="code")
         return await event.respond("کد ورود رو با فاصله بین اعداد بفرست (مثال: 5 4 3 2 1):")
 
@@ -1524,7 +1526,7 @@ async def handle_login(event):
     except Exception as e:
         login_state.pop(uid, None)
         await client.disconnect()
-        return await event.respond(f"خطا: {e}")
+        return await event.respond(f"خطا: {type(e).__name__}: {e}")
 
     session_str = client.session.save()
     await client.disconnect()
