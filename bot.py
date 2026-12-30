@@ -841,7 +841,6 @@ def sec_put(key, value):
         SEC_CACHE.pop(next(iter(SEC_CACHE)))
 
 
-# ---------- بازی‌ها ----------
 XO_LINES = [
     (0, 1, 2), (3, 4, 5), (6, 7, 8),
     (0, 3, 6), (1, 4, 7), (2, 5, 8),
@@ -1205,6 +1204,12 @@ def attach_handlers(uid, client):
             except Exception:
                 pass
 
+    async def on_xo_command(event):
+        await xo_start(uid, event)
+
+    async def on_rps_command(event):
+        await rps_start(uid, event)
+
     client.add_event_handler(
         on_tabchi_command,
         events.NewMessage(outgoing=True, pattern=r"^تبچ[یي] متن (\d+) (\d+)$"),
@@ -1229,6 +1234,14 @@ def attach_handlers(uid, client):
     client.add_event_handler(sec_new, events.NewMessage(incoming=True, func=lambda e: e.is_private))
     client.add_event_handler(sec_edit, events.MessageEdited(incoming=True, func=lambda e: e.is_private))
     client.add_event_handler(sec_delete, events.MessageDeleted())
+    client.add_event_handler(
+        on_xo_command,
+        events.NewMessage(outgoing=True, pattern=r"^سلف دوز$"),
+    )
+    client.add_event_handler(
+        on_rps_command,
+        events.NewMessage(outgoing=True, pattern=r"^سلف سنگ کاغذ قیچی$"),
+    )
 
 
 async def start_user_client(uid, session_str):
@@ -2380,24 +2393,6 @@ async def on_message(event):
             except Exception:
                 pass
         return await event.respond("✅ پیامت به پشتیبانی ارسال شد")
-
-
-@bot.on(events.NewMessage(pattern=r"^سلف دوز$"))
-async def on_xo_command(event):
-    uid = event.sender_id
-    acc = await get_account(uid)
-    if not acc or not acc["game_on"]:
-        return
-    await xo_start(uid, event)
-
-
-@bot.on(events.NewMessage(pattern=r"^سلف سنگ کاغذ قیچی$"))
-async def on_rps_command(event):
-    uid = event.sender_id
-    acc = await get_account(uid)
-    if not acc or not acc["game_on"]:
-        return
-    await rps_start(uid, event)
 
 
 async def web_server():
