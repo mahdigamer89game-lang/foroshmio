@@ -166,7 +166,7 @@ running = {}
 locks = {}
 SEC_CACHE = {}
 MENSHI_LAST = {}
-GAMES = {}  # game_id -> dict
+GAMES = {}
 
 
 def main_menu(uid=None):
@@ -841,7 +841,7 @@ def sec_put(key, value):
         SEC_CACHE.pop(next(iter(SEC_CACHE)))
 
 
-# ---------- منطق بازی‌ها ----------
+# ---------- بازی‌ها ----------
 XO_LINES = [
     (0, 1, 2), (3, 4, 5), (6, 7, 8),
     (0, 3, 6), (1, 4, 7), (2, 5, 8),
@@ -913,12 +913,11 @@ async def xo_start(uid, event):
         "برای بازی روی دکمه‌ی «پیوستن» بزن.\n"
         "سازنده‌ی بازی اول شروع می‌کنه."
     )
-    sent = await event.reply(text, buttons=[[Button.inline("➕ پیوستن", f"xo_join:{gid}".encode())]])
+    sent = await bot.send_message(
+        event.chat_id, text,
+        buttons=[[Button.inline("➕ پیوستن", f"xo_join:{gid}".encode())]],
+    )
     GAMES[gid]["msg_id"] = sent.id
-    try:
-        await event.delete()
-    except Exception:
-        pass
 
 
 async def rps_start(uid, event):
@@ -942,12 +941,11 @@ async def rps_start(uid, event):
         "برای بازی روی دکمه‌ی «پیوستن» بزن.\n"
         "سازنده‌ی بازی اول شروع می‌کنه."
     )
-    sent = await event.reply(text, buttons=[[Button.inline("➕ پیوستن", f"rps_join:{gid}".encode())]])
+    sent = await bot.send_message(
+        event.chat_id, text,
+        buttons=[[Button.inline("➕ پیوستن", f"rps_join:{gid}".encode())]],
+    )
     GAMES[gid]["msg_id"] = sent.id
-    try:
-        await event.delete()
-    except Exception:
-        pass
 
 
 def attach_handlers(uid, client):
@@ -1231,15 +1229,6 @@ def attach_handlers(uid, client):
     client.add_event_handler(sec_new, events.NewMessage(incoming=True, func=lambda e: e.is_private))
     client.add_event_handler(sec_edit, events.MessageEdited(incoming=True, func=lambda e: e.is_private))
     client.add_event_handler(sec_delete, events.MessageDeleted())
-    # بازی‌ها (خروجی)
-    client.add_event_handler(
-        lambda e: xo_start(uid, e),
-        events.NewMessage(outgoing=True, pattern=r"^سلف دوز$"),
-    )
-    client.add_event_handler(
-        lambda e: rps_start(uid, e),
-        events.NewMessage(outgoing=True, pattern=r"^سلف سنگ کاغذ قیچی$"),
-    )
 
 
 async def start_user_client(uid, session_str):
@@ -2107,8 +2096,6 @@ async def on_button(event):
 
 
 async def handle_game_callback(event, uid, name):
-    # xo_join:gid | xo_move:gid:i | xo_noop:gid
-    # rps_join:gid | rps_move:gid:choice | rps_noop:gid
     try:
         parts = name.split(":")
         action = parts[0]
@@ -2120,7 +2107,7 @@ async def handle_game_callback(event, uid, name):
         await event.answer("این بازی منقضی شده", alert=True)
         return
 
-    if action == "xo_noop" or action == "rps_noop":
+    if action in ("xo_noop", "rps_noop"):
         await event.answer("این خانه پر است یا نوبت تو نیست", alert=True)
         return
 
@@ -2393,6 +2380,24 @@ async def on_message(event):
             except Exception:
                 pass
         return await event.respond("✅ پیامت به پشتیبانی ارسال شد")
+
+
+@bot.on(events.NewMessage(pattern=r"^سلف دوز$"))
+async def on_xo_command(event):
+    uid = event.sender_id
+    acc = await get_account(uid)
+    if not acc or not acc["game_on"]:
+        return
+    await xo_start(uid, event)
+
+
+@bot.on(events.NewMessage(pattern=r"^سلف سنگ کاغذ قیچی$"))
+async def on_rps_command(event):
+    uid = event.sender_id
+    acc = await get_account(uid)
+    if not acc or not acc["game_on"]:
+        return
+    await rps_start(uid, event)
 
 
 async def web_server():
