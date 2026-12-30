@@ -913,7 +913,9 @@ async def xo_start(uid, event, client):
         "سازنده‌ی بازی اول شروع می‌کنه."
     )
     try:
-        await event.edit(
+        await client.edit_message(
+            event.chat_id,
+            event.id,
             text,
             buttons=[[Button.inline("پیوستن", f"xo_join:{gid}".encode())]],
         )
@@ -943,7 +945,9 @@ async def rps_start(uid, event, client):
         "سازنده‌ی بازی اول شروع می‌کنه."
     )
     try:
-        await event.edit(
+        await client.edit_message(
+            event.chat_id,
+            event.id,
             text,
             buttons=[[Button.inline("پیوستن", f"rps_join:{gid}".encode())]],
         )
@@ -2128,6 +2132,9 @@ async def handle_game_callback(event, uid, name, client):
         await event.answer("این بازی منقضی شده", alert=True)
         return
 
+    chat_id = event.chat_id
+    msg_id = event.message.id
+
     if action in ("xo_noop", "rps_noop"):
         await event.answer("این خانه پر است یا نوبت تو نیست", alert=True)
         return
@@ -2149,7 +2156,7 @@ async def handle_game_callback(event, uid, name, client):
             f"نوبت: {game['turn']}"
         )
         try:
-            await event.edit(text, buttons=xo_buttons(gid, game["board"]))
+            await client.edit_message(chat_id, msg_id, text, buttons=xo_buttons(gid, game["board"]))
         except Exception as e:
             print(f"[XO_JOIN EDIT] {e!r}")
         return
@@ -2175,7 +2182,7 @@ async def handle_game_callback(event, uid, name, client):
                 w = game["creator"] if winner == "❌" else game["players"][1]
                 text = f"🎮 سلف دوز\n\n🏆 برنده: {w} ({winner})"
             try:
-                await event.edit(text, buttons=xo_buttons(gid, game["board"], disabled=True))
+                await client.edit_message(chat_id, msg_id, text, buttons=xo_buttons(gid, game["board"], disabled=True))
             except Exception as e:
                 print(f"[XO_END EDIT] {e!r}")
             GAMES.pop(gid, None)
@@ -2189,7 +2196,7 @@ async def handle_game_callback(event, uid, name, client):
             f"نوبت: {other}"
         )
         try:
-            await event.edit(text, buttons=xo_buttons(gid, game["board"]))
+            await client.edit_message(chat_id, msg_id, text, buttons=xo_buttons(gid, game["board"]))
         except Exception as e:
             print(f"[XO_MOVE EDIT] {e!r}")
         return
@@ -2211,7 +2218,7 @@ async def handle_game_callback(event, uid, name, client):
             "هر دو نفری که انتخاب کردید، نتیجه اعلام می‌شه."
         )
         try:
-            await event.edit(text, buttons=rps_buttons(gid))
+            await client.edit_message(chat_id, msg_id, text, buttons=rps_buttons(gid))
         except Exception as e:
             print(f"[RPS_JOIN EDIT] {e!r}")
         return
@@ -2249,7 +2256,7 @@ async def handle_game_callback(event, uid, name, client):
                 f"🏆 برنده: {w}"
             )
             try:
-                await event.edit(text, buttons=rps_buttons(gid, disabled=True))
+                await client.edit_message(chat_id, msg_id, text, buttons=rps_buttons(gid, disabled=True))
             except Exception as e:
                 print(f"[RPS_END EDIT] {e!r}")
             GAMES.pop(gid, None)
@@ -2265,7 +2272,7 @@ async def handle_game_callback(event, uid, name, client):
             "دوباره انتخاب کنید."
         )
         try:
-            await event.edit(text, buttons=rps_buttons(gid))
+            await client.edit_message(chat_id, msg_id, text, buttons=rps_buttons(gid))
         except Exception as e:
             print(f"[RPS_ROUND EDIT] {e!r}")
         return
