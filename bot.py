@@ -100,6 +100,7 @@ FEATURES = {
     "translate": ("translate_on", None),
     "ai": ("ai_on", None),
     "voice": ("voice_on", None),
+    "game": ("game_on", None),
     "security": ("security_on", None),
 }
 LABELS = {
@@ -108,7 +109,7 @@ LABELS = {
     "roulette": "رولت", "yakhchal": "یخچال",
     "riazi": "ریاضی", "saat": "ساعت پروفایل", "ping": "پینگ",
     "translate": "ترجمه", "ai": "هوش", "voice": "متن به ویس",
-    "security": "امنیت چت",
+    "game": "سرگرمی", "security": "امنیت چت",
 }
 SET_NAMES = {
     "کارخونه": "karkhone", "ماینر": "miner", "میو": "miow",
@@ -139,6 +140,14 @@ DESC = {
         "ربات متن اون پیام رو به پیام صوتی تبدیل می‌کنه و می‌فرسته.\n\n"
         "⚠️ متن‌های خیلی طولانی ممکنه کندتر تبدیل بشن."
     ),
+    "game": (
+        "🎮 سرگرمی\n\n"
+        "برای بازی با دوستانت توی هر گپ یا پیوی این متن‌ها رو بنویس:\n\n"
+        "🔹 سلف دوز\n"
+        "🔹 سلف سنگ کاغذ قیچی\n\n"
+        "بعد از نوشتن، روی دکمه‌ی «پیوستن» بزن تا وارد بازی بشی.\n"
+        "سازنده‌ی بازی اول شروع می‌کنه."
+    ),
     "security": "برای فعال‌سازی: این دکمه رو روشن کن.",
 }
 
@@ -157,6 +166,7 @@ running = {}
 locks = {}
 SEC_CACHE = {}
 MENSHI_LAST = {}
+GAMES = {}  # game_id -> dict
 
 
 def main_menu(uid=None):
@@ -169,7 +179,7 @@ def main_menu(uid=None):
         [Button.inline("🧊 یخچال", b"yakhchal"), Button.inline("🧮 ریاضی", b"riazi")],
         [Button.inline("⏰ ساعت پروفایل", b"saat"), Button.inline("🏓 پینگ", b"ping")],
         [Button.inline("🌐 ترجمه", b"translate"), Button.inline("🤖 هوش", b"ai")],
-        [Button.inline("🔊 متن به ویس", b"voice")],
+        [Button.inline("🔊 متن به ویس", b"voice"), Button.inline("🎮 سرگرمی", b"game")],
         [Button.inline("👥 دوست / دشمن", b"rel_menu")],
         [Button.inline("🤖 منشی خودکار", b"menshi"), Button.inline("🛡 امنیت چت", b"security")],
         [Button.inline("🆘 پشتیبانی", b"support")],
@@ -211,6 +221,7 @@ async def init_db():
                 "translate_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "ai_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "voice_on BOOLEAN NOT NULL DEFAULT FALSE",
+                "game_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "menshi_on BOOLEAN NOT NULL DEFAULT FALSE",
                 "menshi_text TEXT",
                 "seen_on BOOLEAN NOT NULL DEFAULT FALSE",
@@ -830,6 +841,115 @@ def sec_put(key, value):
         SEC_CACHE.pop(next(iter(SEC_CACHE)))
 
 
+# ---------- منطق بازی‌ها ----------
+XO_LINES = [
+    (0, 1, 2), (3, 4, 5), (6, 7, 8),
+    (0, 3, 6), (1, 4, 7), (2, 5, 8),
+    (0, 4, 8), (2, 4, 6),
+]
+
+
+def xo_check_winner(board):
+    for a, b, c in XO_LINES:
+        if board[a] and board[a] == board[b] == board[c]:
+            return board[a]
+    if all(board):
+        return "draw"
+    return None
+
+
+def xo_buttons(gid, board, disabled=False):
+    rows = []
+    for r in range(3):
+        row = []
+        for c in range(3):
+            i = r * 3 + c
+            label = board[i] if board[i] else "⬜"
+            if disabled or board[i]:
+                row.append(Button.inline(label, f"xo_noop:{gid}".encode()))
+            else:
+                row.append(Button.inline(label, f"xo_move:{gid}:{i}".encode()))
+        rows.append(row)
+    return rows
+
+
+def rps_result(a, b):
+    if a == b:
+        return "draw"
+    wins = {("rock", "scissors"), ("paper", "rock"), ("scissors", "paper")}
+    return "a" if (a, b) in wins else "b"
+
+
+RPS_EMOJI = {"rock": "🪨 سنگ", "paper": "📄 کاغذ", "scissors": "✂️ قیچی"}
+
+
+def rps_buttons(gid, disabled=False):
+    row = []
+    for k, label in RPS_EMOJI.items():
+        if disabled:
+            row.append(Button.inline(label, f"rps_noop:{gid}".encode()))
+        else:
+            row.append(Button.inline(label, f"rps_move:{gid}:{k}".encode()))
+    return [row]
+
+
+async def xo_start(uid, event):
+    acc = await get_account(uid)
+    if not acc or not acc["game_on"]:
+        return
+    gid = f"xo{event.id}_{int(time.time())}"
+    GAMES[gid] = {
+        "type": "xo",
+        "creator": uid,
+        "players": [uid],
+        "board": [""] * 9,
+        "turn": uid,
+        "chat": event.chat_id,
+        "msg_id": None,
+        "started": False,
+    }
+    text = (
+        "🎮 سلف دوز\n\n"
+        "برای بازی روی دکمه‌ی «پیوستن» بزن.\n"
+        "سازنده‌ی بازی اول شروع می‌کنه."
+    )
+    sent = await event.reply(text, buttons=[[Button.inline("➕ پیوستن", f"xo_join:{gid}".encode())]])
+    GAMES[gid]["msg_id"] = sent.id
+    try:
+        await event.delete()
+    except Exception:
+        pass
+
+
+async def rps_start(uid, event):
+    acc = await get_account(uid)
+    if not acc or not acc["game_on"]:
+        return
+    gid = f"rps{event.id}_{int(time.time())}"
+    GAMES[gid] = {
+        "type": "rps",
+        "creator": uid,
+        "players": [uid],
+        "choices": {},
+        "round": 1,
+        "score": {uid: 0},
+        "chat": event.chat_id,
+        "msg_id": None,
+        "started": False,
+    }
+    text = (
+        "🎮 سلف سنگ کاغذ قیچی\n\n"
+        "برای بازی روی دکمه‌ی «پیوستن» بزن.\n"
+        "سازنده‌ی بازی اول شروع می‌کنه."
+    )
+    sent = await event.reply(text, buttons=[[Button.inline("➕ پیوستن", f"rps_join:{gid}".encode())]])
+    GAMES[gid]["msg_id"] = sent.id
+    try:
+        await event.delete()
+    except Exception:
+        pass
+
+
 def attach_handlers(uid, client):
     async def on_tabchi_command(event):
         n = int(event.pattern_match.group(1))
@@ -1111,6 +1231,15 @@ def attach_handlers(uid, client):
     client.add_event_handler(sec_new, events.NewMessage(incoming=True, func=lambda e: e.is_private))
     client.add_event_handler(sec_edit, events.MessageEdited(incoming=True, func=lambda e: e.is_private))
     client.add_event_handler(sec_delete, events.MessageDeleted())
+    # بازی‌ها (خروجی)
+    client.add_event_handler(
+        lambda e: xo_start(uid, e),
+        events.NewMessage(outgoing=True, pattern=r"^سلف دوز$"),
+    )
+    client.add_event_handler(
+        lambda e: rps_start(uid, e),
+        events.NewMessage(outgoing=True, pattern=r"^سلف سنگ کاغذ قیچی$"),
+    )
 
 
 async def start_user_client(uid, session_str):
@@ -1426,7 +1555,7 @@ def start_named(uid, name):
         spawn((uid, "yakhchal"), yakhchal_loop(uid))
     elif name == "saat":
         spawn((uid, "saat"), saat_loop(uid))
-    elif name in ("riazi", "ping", "translate", "ai", "pishi_street", "security", "voice"):
+    elif name in ("riazi", "ping", "translate", "ai", "pishi_street", "security", "voice", "game"):
         return
     else:
         spawn((uid, name), job_loop(uid, name))
@@ -1781,6 +1910,9 @@ async def on_button(event):
     if name == "noop":
         return
 
+    if name.startswith("xo_") or name.startswith("rps_"):
+        return await handle_game_callback(event, uid, name)
+
     if uid != ADMIN_ID and await is_blocked(uid):
         return await event.respond("⛔ دسترسی نداری")
 
@@ -1972,6 +2104,145 @@ async def on_button(event):
 
     if name in FEATURES:
         return await feature_menu(uid, name, event.respond)
+
+
+async def handle_game_callback(event, uid, name):
+    # xo_join:gid | xo_move:gid:i | xo_noop:gid
+    # rps_join:gid | rps_move:gid:choice | rps_noop:gid
+    try:
+        parts = name.split(":")
+        action = parts[0]
+        gid = parts[1]
+    except Exception:
+        return
+    game = GAMES.get(gid)
+    if not game:
+        await event.answer("این بازی منقضی شده", alert=True)
+        return
+
+    if action == "xo_noop" or action == "rps_noop":
+        await event.answer("این خانه پر است یا نوبت تو نیست", alert=True)
+        return
+
+    if action == "xo_join":
+        if uid in game["players"]:
+            await event.answer("خودت سازنده‌ای!", alert=True)
+            return
+        if len(game["players"]) >= 2:
+            await event.answer("بازی پر است", alert=True)
+            return
+        game["players"].append(uid)
+        game["started"] = True
+        game["turn"] = game["creator"]
+        text = (
+            "🎮 سلف دوز\n\n"
+            f"بازیکن ۱: {game['creator']} (❌)\n"
+            f"بازیکن ۲: {uid} (⭕)\n\n"
+            f"نوبت: {game['turn']}"
+        )
+        await event.edit(text, buttons=xo_buttons(gid, game["board"]))
+        return
+
+    if action == "xo_move":
+        if not game["started"]:
+            await event.answer("هنوز کسی نپیوسته", alert=True)
+            return
+        if uid != game["turn"]:
+            await event.answer("نوبت تو نیست", alert=True)
+            return
+        i = int(parts[2])
+        if game["board"][i]:
+            await event.answer("این خانه پر است", alert=True)
+            return
+        mark = "❌" if uid == game["creator"] else "⭕"
+        game["board"][i] = mark
+        winner = xo_check_winner(game["board"])
+        if winner:
+            if winner == "draw":
+                text = "🎮 سلف دوز\n\n🤝 مساوی شد!"
+            else:
+                w = game["creator"] if winner == "❌" else game["players"][1]
+                text = f"🎮 سلف دوز\n\n🏆 برنده: {w} ({winner})"
+            await event.edit(text, buttons=xo_buttons(gid, game["board"], disabled=True))
+            GAMES.pop(gid, None)
+            return
+        other = game["players"][1] if uid == game["creator"] else game["creator"]
+        game["turn"] = other
+        text = (
+            "🎮 سلف دوز\n\n"
+            f"بازیکن ۱: {game['creator']} (❌)\n"
+            f"بازیکن ۲: {game['players'][1]} (⭕)\n\n"
+            f"نوبت: {other}"
+        )
+        await event.edit(text, buttons=xo_buttons(gid, game["board"]))
+        return
+
+    if action == "rps_join":
+        if uid in game["players"]:
+            await event.answer("خودت سازنده‌ای!", alert=True)
+            return
+        if len(game["players"]) >= 2:
+            await event.answer("بازی پر است", alert=True)
+            return
+        game["players"].append(uid)
+        game["score"][uid] = 0
+        game["started"] = True
+        text = (
+            "🎮 سنگ کاغذ قیچی — مرحله ۱\n\n"
+            f"بازیکن ۱: {game['creator']}\n"
+            f"بازیکن ۲: {uid}\n\n"
+            "هر دو نفری که انتخاب کردید، نتیجه اعلام می‌شه."
+        )
+        await event.edit(text, buttons=rps_buttons(gid))
+        return
+
+    if action == "rps_move":
+        if not game["started"]:
+            await event.answer("هنوز کسی نپیوسته", alert=True)
+            return
+        if uid not in game["players"]:
+            await event.answer("تو بازیکن این بازی نیستی", alert=True)
+            return
+        choice = parts[2]
+        if uid in game["choices"]:
+            await event.answer("قبلاً انتخاب کردی", alert=True)
+            return
+        game["choices"][uid] = choice
+        await event.answer(f"انتخابت ثبت شد: {RPS_EMOJI[choice]}", alert=True)
+        if len(game["choices"]) < 2:
+            return
+        a_id, b_id = game["players"][0], game["players"][1]
+        a_c, b_c = game["choices"][a_id], game["choices"][b_id]
+        res = rps_result(a_c, b_c)
+        if res == "a":
+            game["score"][a_id] += 1
+        elif res == "b":
+            game["score"][b_id] += 1
+        a_score = game["score"][a_id]
+        b_score = game["score"][b_id]
+        if a_score >= 3 or b_score >= 3:
+            w = a_id if a_score > b_score else b_id
+            text = (
+                f"🎮 سنگ کاغذ قیچی — پایان\n\n"
+                f"{a_id}: {RPS_EMOJI[a_c]} (امتیاز {a_score})\n"
+                f"{b_id}: {RPS_EMOJI[b_c]} (امتیاز {b_score})\n\n"
+                f"🏆 برنده: {w}"
+            )
+            await event.edit(text, buttons=rps_buttons(gid, disabled=True))
+            GAMES.pop(gid, None)
+            return
+        game["round"] += 1
+        game["choices"] = {}
+        text = (
+            f"🎮 سنگ کاغذ قیچی — مرحله {game['round']}\n\n"
+            f"مرحله‌ی قبل:\n"
+            f"{a_id}: {RPS_EMOJI[a_c]} | {b_id}: {RPS_EMOJI[b_c]}\n"
+            f"نتیجه: {'مساوی' if res == 'draw' else (a_id if res == 'a' else b_id) + ' برد'}\n\n"
+            f"امتیاز: {a_id}={a_score} | {b_id}={b_score}\n\n"
+            "دوباره انتخاب کنید."
+        )
+        await event.edit(text, buttons=rps_buttons(gid))
+        return
 
 
 async def handle_admin_input(event, uid, text):
