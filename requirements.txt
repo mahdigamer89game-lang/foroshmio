@@ -2,5 +2,5 @@ telethon
 aiohttp
 asyncpg
 cryptography
-gtts
+edge-tts
 imageio-ffmpeg
