@@ -1,3 +1,4 @@
+
 import asyncio, os, re, ast, operator, time, io, json, random
 from datetime import datetime, timedelta, timezone
 import aiohttp
@@ -1204,11 +1205,12 @@ def attach_handlers(uid, client):
             except Exception:
                 pass
 
-    async def on_xo_command(event):
-        await xo_start(uid, event)
-
-    async def on_rps_command(event):
-        await rps_start(uid, event)
+    async def on_game_command(event):
+        text = (event.raw_text or "").strip()
+        if text == "سلف دوز":
+            await xo_start(uid, event)
+        elif text == "سلف سنگ کاغذ قیچی":
+            await rps_start(uid, event)
 
     client.add_event_handler(
         on_tabchi_command,
@@ -1234,14 +1236,7 @@ def attach_handlers(uid, client):
     client.add_event_handler(sec_new, events.NewMessage(incoming=True, func=lambda e: e.is_private))
     client.add_event_handler(sec_edit, events.MessageEdited(incoming=True, func=lambda e: e.is_private))
     client.add_event_handler(sec_delete, events.MessageDeleted())
-    client.add_event_handler(
-        on_xo_command,
-        events.NewMessage(outgoing=True, pattern=r"^سلف دوز$"),
-    )
-    client.add_event_handler(
-        on_rps_command,
-        events.NewMessage(outgoing=True, pattern=r"^سلف سنگ کاغذ قیچی$"),
-    )
+    client.add_event_handler(on_game_command, events.NewMessage(outgoing=True))
 
 
 async def start_user_client(uid, session_str):
