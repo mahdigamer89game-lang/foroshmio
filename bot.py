@@ -15,7 +15,7 @@ from telethon.tl.functions.updates import GetStateRequest
 from telethon.tl.functions.channels import GetParticipantRequest
 from telethon.tl.functions.messages import ExportChatInviteRequest
 from telethon.tl.types import InputChannel, InputPeerChannel, Channel
-from gtts import gTTS
+import edge_tts
 import imageio_ffmpeg
 import tempfile
 
@@ -753,11 +753,12 @@ async def translate_to_fa(text):
 
 
 async def text_to_voice(text, lang="fa"):
-    def _sync():
-        tts = gTTS(text=text, lang=lang, slow=False)
+    async def _async():
         mp3_path = tempfile.mktemp(suffix=".mp3")
         ogg_path = tempfile.mktemp(suffix=".ogg")
-        tts.save(mp3_path)
+        voice = "fa-IR-FaridNeural"
+        communicate = edge_tts.Communicate(text, voice)
+        await communicate.save(mp3_path)
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
         os.system(
             f'"{ffmpeg_exe}" -y -i "{mp3_path}" -c:a libopus -b:a 32k -ar 48000 -ac 1 "{ogg_path}" 2>/dev/null'
@@ -770,7 +771,7 @@ async def text_to_voice(text, lang="fa"):
             raise RuntimeError("تبدیل با FFmpeg انجام نشد")
         return ogg_path
 
-    return await asyncio.to_thread(_sync)
+    return await asyncio.to_thread(lambda: asyncio.run(_async()))
 
 
 async def ask_ai(uid, question):
