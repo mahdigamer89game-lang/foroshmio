@@ -1226,7 +1226,7 @@ def attach_handlers(uid, client):
             return
         if not (data.startswith("xo_") or data.startswith("rps_")):
             return
-        await handle_game_callback(event, event.sender_id, data, client)
+        await handle_game_callback(event, event.query.user_id, data, client)
 
     client.add_event_handler(
         on_tabchi_command,
@@ -2133,7 +2133,7 @@ async def handle_game_callback(event, uid, name, client):
         return
 
     chat_id = event.chat_id
-    msg_id = event.message.id
+    msg_id = event.message_id
 
     if action in ("xo_noop", "rps_noop"):
         await event.answer("این خانه پر است یا نوبت تو نیست", alert=True)
