@@ -1,4 +1,3 @@
-
 import asyncio, os, re, ast, operator, time, io, json, random
 from datetime import datetime, timedelta, timezone
 import aiohttp
@@ -893,7 +892,7 @@ def rps_buttons(gid, disabled=False):
     return [row]
 
 
-async def xo_start(uid, event):
+async def xo_start(uid, event, client):
     acc = await get_account(uid)
     if not acc or not acc["game_on"]:
         return
@@ -905,7 +904,7 @@ async def xo_start(uid, event):
         "board": [""] * 9,
         "turn": uid,
         "chat": event.chat_id,
-        "msg_id": None,
+        "msg_id": event.id,
         "started": False,
     }
     text = (
@@ -913,14 +912,16 @@ async def xo_start(uid, event):
         "برای بازی روی دکمه‌ی «پیوستن» بزن.\n"
         "سازنده‌ی بازی اول شروع می‌کنه."
     )
-    sent = await bot.send_message(
-        event.chat_id, text,
-        buttons=[[Button.inline("➕ پیوستن", f"xo_join:{gid}".encode())]],
-    )
-    GAMES[gid]["msg_id"] = sent.id
+    try:
+        await event.edit(
+            text,
+            buttons=[[Button.inline("➕ پیوستن", f"xo_join:{gid}".encode())]],
+        )
+    except Exception:
+        pass
 
 
-async def rps_start(uid, event):
+async def rps_start(uid, event, client):
     acc = await get_account(uid)
     if not acc or not acc["game_on"]:
         return
@@ -933,7 +934,7 @@ async def rps_start(uid, event):
         "round": 1,
         "score": {uid: 0},
         "chat": event.chat_id,
-        "msg_id": None,
+        "msg_id": event.id,
         "started": False,
     }
     text = (
@@ -941,11 +942,13 @@ async def rps_start(uid, event):
         "برای بازی روی دکمه‌ی «پیوستن» بزن.\n"
         "سازنده‌ی بازی اول شروع می‌کنه."
     )
-    sent = await bot.send_message(
-        event.chat_id, text,
-        buttons=[[Button.inline("➕ پیوستن", f"rps_join:{gid}".encode())]],
-    )
-    GAMES[gid]["msg_id"] = sent.id
+    try:
+        await event.edit(
+            text,
+            buttons=[[Button.inline("➕ پیوستن", f"rps_join:{gid}".encode())]],
+        )
+    except Exception:
+        pass
 
 
 def attach_handlers(uid, client):
@@ -1208,9 +1211,18 @@ def attach_handlers(uid, client):
     async def on_game_command(event):
         text = (event.raw_text or "").strip()
         if text == "سلف دوز":
-            await xo_start(uid, event)
+            await xo_start(uid, event, client)
         elif text == "سلف سنگ کاغذ قیچی":
-            await rps_start(uid, event)
+            await rps_start(uid, event, client)
+
+    async def on_game_callback(event):
+        try:
+            data = event.data.decode()
+        except Exception:
+            return
+        if not (data.startswith("xo_") or data.startswith("rps_")):
+            return
+        await handle_game_callback(event, event.sender_id, data, client)
 
     client.add_event_handler(
         on_tabchi_command,
@@ -1237,6 +1249,7 @@ def attach_handlers(uid, client):
     client.add_event_handler(sec_edit, events.MessageEdited(incoming=True, func=lambda e: e.is_private))
     client.add_event_handler(sec_delete, events.MessageDeleted())
     client.add_event_handler(on_game_command, events.NewMessage(outgoing=True))
+    client.add_event_handler(on_game_callback, events.CallbackQuery())
 
 
 async def start_user_client(uid, session_str):
@@ -1908,7 +1921,7 @@ async def on_button(event):
         return
 
     if name.startswith("xo_") or name.startswith("rps_"):
-        return await handle_game_callback(event, uid, name)
+        return
 
     if uid != ADMIN_ID and await is_blocked(uid):
         return await event.respond("⛔ دسترسی نداری")
@@ -2103,7 +2116,7 @@ async def on_button(event):
         return await feature_menu(uid, name, event.respond)
 
 
-async def handle_game_callback(event, uid, name):
+async def handle_game_callback(event, uid, name, client):
     try:
         parts = name.split(":")
         action = parts[0]
@@ -2135,7 +2148,10 @@ async def handle_game_callback(event, uid, name):
             f"بازیکن ۲: {uid} (⭕)\n\n"
             f"نوبت: {game['turn']}"
         )
-        await event.edit(text, buttons=xo_buttons(gid, game["board"]))
+        try:
+            await event.edit(text, buttons=xo_buttons(gid, game["board"]))
+        except Exception:
+            pass
         return
 
     if action == "xo_move":
@@ -2158,7 +2174,10 @@ async def handle_game_callback(event, uid, name):
             else:
                 w = game["creator"] if winner == "❌" else game["players"][1]
                 text = f"🎮 سلف دوز\n\n🏆 برنده: {w} ({winner})"
-            await event.edit(text, buttons=xo_buttons(gid, game["board"], disabled=True))
+            try:
+                await event.edit(text, buttons=xo_buttons(gid, game["board"], disabled=True))
+            except Exception:
+                pass
             GAMES.pop(gid, None)
             return
         other = game["players"][1] if uid == game["creator"] else game["creator"]
@@ -2169,7 +2188,10 @@ async def handle_game_callback(event, uid, name):
             f"بازیکن ۲: {game['players'][1]} (⭕)\n\n"
             f"نوبت: {other}"
         )
-        await event.edit(text, buttons=xo_buttons(gid, game["board"]))
+        try:
+            await event.edit(text, buttons=xo_buttons(gid, game["board"]))
+        except Exception:
+            pass
         return
 
     if action == "rps_join":
@@ -2188,7 +2210,10 @@ async def handle_game_callback(event, uid, name):
             f"بازیکن ۲: {uid}\n\n"
             "هر دو نفری که انتخاب کردید، نتیجه اعلام می‌شه."
         )
-        await event.edit(text, buttons=rps_buttons(gid))
+        try:
+            await event.edit(text, buttons=rps_buttons(gid))
+        except Exception:
+            pass
         return
 
     if action == "rps_move":
@@ -2223,7 +2248,10 @@ async def handle_game_callback(event, uid, name):
                 f"{b_id}: {RPS_EMOJI[b_c]} (امتیاز {b_score})\n\n"
                 f"🏆 برنده: {w}"
             )
-            await event.edit(text, buttons=rps_buttons(gid, disabled=True))
+            try:
+                await event.edit(text, buttons=rps_buttons(gid, disabled=True))
+            except Exception:
+                pass
             GAMES.pop(gid, None)
             return
         game["round"] += 1
@@ -2236,7 +2264,10 @@ async def handle_game_callback(event, uid, name):
             f"امتیاز: {a_id}={a_score} | {b_id}={b_score}\n\n"
             "دوباره انتخاب کنید."
         )
-        await event.edit(text, buttons=rps_buttons(gid))
+        try:
+            await event.edit(text, buttons=rps_buttons(gid))
+        except Exception:
+            pass
         return
 
 
